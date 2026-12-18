@@ -12,10 +12,12 @@ This repo is one small game made from the studio web template (`MiBingy/web-game
 - Keep the rules pure and runnable in Node (`data.js`, `logic.js`: no DOM). Drawing lives in `scene.js`, the page in `index.html` and `main.js`. Split `main.js` (for example a `ui.js`) once it grows past ~300 lines.
 - `window.__pw` exposes the game for the browser smoke test. Keep it working.
 
-## Look (the bar is the Relic Road artifact)
-- The interface is crisp HTML and CSS at full resolution: Press Start 2P for headings and buttons, VT323 for body text, dark panels with 2px borders, inset-shadow buttons, toasts, tooltips, modals, small animations.
-- Only the play area is pixel art: a 320x180 canvas scaled by whole numbers with `image-rendering: pixelated`. Sprites are 16x16 drawn at 2x (big things 3x or 4x).
-- Colors: the `:root` variables in `style.css`, plus the canvas theme in `data.js`. Imported art packs keep their own colors.
+## Look (this game: knitted felt, NOT pixel art; z asked for a distinct style per game)
+- Everything looks hand-made from felt and yarn: cream felt panels with dashed stitch borders, the world as a yarn ball, cats as felt appliqué shapes with stitched outlines and button eyes, an indigo felt night sky with cross-stitch stars.
+- The stage is a full-resolution canvas drawn in code (`scene.js`), sized to its panel at the device pixel ratio. The interface is crisp HTML and CSS around it (`style.css`, `ui.js`). Fonts: Fuzzy Bubbles (headings, buttons), Quicksand (text).
+- All sound is synthesized in `audio.js` (no files). Every action has a sound.
+- Colors: the `:root` variables in `style.css`, plus `THEME`, `LAYERS[].colors` and `CATS[].coat` in `data.js`.
+- `docs/ARCHITECTURE.md` is the contract between modules. Change it together with the code.
 - Every asset not made in this repo gets a line in `CREDITS.md` with its source and license. No asset without a known license.
 
 ## Done means
@@ -29,10 +31,3 @@ This repo is one small game made from the studio web template (`MiBingy/web-game
 
 ## Git
 - Small commits with plain messages. PR description: what changed, how it was verified (paste the playtest output).
-
-## Starting a new game from this template
-- The template ships a tiny sample game, "Slime Smack". Everything marked `SAMPLE` is meant to be replaced: `data.js`, `logic.js`, `bot.js`, the play parts of `scene.js`, `index.html` and `main.js`, the checks in `tests/`, and `tools/cover.html`.
-- Keep the frame: top bar, stage panel, modal, tooltip, toasts, `style.css` base styles, `window.__pw`, `serve.mjs`, `verify.sh`, `ship.sh`, the workflows.
-- Pick sprites from `art_sources/atlas` (`tools/atlas_sheet.py` makes a contact sheet), list them in `tools/import_art.py`, and credit them.
-- Atlas sprites face all sorts of ways. Declare each character's `FACING` in `data.js` (check it by eye on the contact sheet) and draw with `drawSprite(..., want)` so every character looks at what it fights, in the scene, the UI (CSS `scaleX(-1)`) and the cover. The playtest checks every character declares it. Facing is easy to misread: a knight's plume trails behind it, and a face reads stronger than a weapon. Always confirm by eye in a battle screenshot and on the cover; if a sprite is ambiguous, pick another from the atlas.
-- Pocket Warband (`MiBingy/pocket-warband`) is the full reference game: shop, synergies, battle scene with projectiles and bosses, modals.
