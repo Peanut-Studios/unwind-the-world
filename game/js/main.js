@@ -1,132 +1,262 @@
-// Wires the rules (logic.js), the canvas (scene.js) and the page together.
-import { RULES } from './data.js';
+// Wiring: the loop, input (winding the ball), saving, settings and window.__pw for the smoke test.
+// Rules live in logic.js, the stage in scene.js, sound in audio.js, the panels in ui.js.
+import { SAVE_KEY } from './data.js';
 import { Game } from './logic.js';
-import { Scene, loadSprites, W, H } from './scene.js';
+import { Scene } from './scene.js';
+import { Sound } from './audio.js';
+import { UI, replay } from './ui.js';
 
 const $ = (id) => document.getElementById(id);
 const STEP = 1 / 60;
+const MAX_TPS = 5;            // winding is capped at 5 turns per second of real time
+const SET_KEY = 'unwind-the-world.settings';
 const params = new URLSearchParams(location.search);
-const BEST_KEY = 'slime-smack.best'; // SAMPLE: rename per game
+const manual = params.has('manual');
+const seed = params.has('seed') ? Number(params.get('seed')) || 1 : 1 + Math.floor(Math.random() * 1e9);
 
-const state = { phase: 'title', game: new Game(1) }; // title | play | over
+const state = { phase: 'title', modal: null, game: new Game(seed), windTurns: 0 };
+let wiping = false;
 
-const bestScore = () => Number(localStorage.getItem(BEST_KEY) || 0);
+// ---------- settings ----------
+function readJSON(key) { try { return JSON.parse(localStorage.getItem(key) || 'null'); } catch { return null; } }
+const settings = { volume: 0.7, muted: false, music: true, ...(readJSON(SET_KEY) || {}) };
+function saveSettings() { try { localStorage.setItem(SET_KEY, JSON.stringify(settings)); } catch { /* storage blocked */ } }
 
-function render() {
-  const g = state.game;
-  $('score').textContent = `${g.score}`;
-  $('best').textContent = `${bestScore()}`;
-  let h = '';
-  for (let i = 0; i < RULES.hearts; i++) h += `<img src="assets/sprites/heart.png" class="px ${i < g.hearts ? '' : 'gone'}" alt="">`;
-  $('hearts').innerHTML = h;
+// ---------- modules ----------
+const canvas = $('scene');
+const scene = new Scene(canvas);
+const sound = new Sound();
+sound.setVolume(settings.volume); sound.setMuted(settings.muted); sound.setMusic(settings.music);
+const ui = new UI({ game: () => state.game, state, settings });
+
+function syncAudioUi() { $('muteBtn').classList.toggle('muted', settings.muted || settings.volume === 0); }
+function setMuted(m) { sound.unlock(); settings.muted = m; sound.setMuted(m); syncAudioUi(); saveSettings(); }
+
+// ---------- save and load ----------
+function save() {
+  if (wiping || state.phase !== 'play') return false;
+  try { localStorage.setItem(SAVE_KEY, JSON.stringify(state.game.toSave(Date.now()))); } catch { return false; }
+  ui.savedTick();
+  return true;
+}
+// Load the save (if any), pay the time away, and return {seconds, capped, meters, yarn, away} or null.
+function loadSave() {
+  const raw = readJSON(SAVE_KEY);
+  const g = raw && Game.fromSave(raw);
+  if (!g) return null;
+  state.game = g; state.phase = 'play'; state.windTurns = g.turns > 10 ? 99 : 0;
+  ui.reset();
+  const away = Math.max(0, (Date.now() - (Number(raw.savedAt) || Date.now())) / 1000);
+  const r = g.applyOffline(away);
+  g.drain(); // loading makes no toasts; the away card says it all
+  return { ...r, away };
+}
+function load() {
+  const r = loadSave();
+  if (!r) return false;
+  showOpening(r);
+  ui.refresh();
+  return true;
+}
+function showOpening(r) {
+  if (state.game.done) ui.showDone({ world: state.game.world, time: state.game.worldTime });
+  else if (r && r.away > 60 && r.yarn > 0) ui.showAway(r);
+  else ui.closeModal();
+}
+function wipe() {
+  wiping = true;
+  try { localStorage.removeItem(SAVE_KEY); } catch { /* ignore */ }
+  location.reload();
 }
 
-function modal(html) { $('modalCard').innerHTML = html; $('modal').classList.add('on'); }
-function closeModal() { $('modal').classList.remove('on'); }
-function banner(text, kind = '') {
-  const el = $('banner');
-  el.className = `banner ${kind}`;
-  el.textContent = text;
-  void el.offsetWidth;
-  el.classList.add('show');
-}
-
+// ---------- actions ----------
 function start() {
-  const seed = params.has('seed') ? Number(params.get('seed')) : Math.floor(Math.random() * 1e9);
-  state.game = new Game(seed);
+  sound.unlock();
+  if (state.phase !== 'title') return;
   state.phase = 'play';
-  closeModal();
-  banner('GO!');
-  render();
+  ui.closeModal();
+  save();
+  ui.refresh();
+}
+function tap() {
+  if (state.phase !== 'play' || state.game.done) return;
+  state.game.tap(); scene.spin(0.25); state.windTurns += 0.25;
+}
+function fail(el) { sound.ui('error'); if (el) replay(el, 'shake'); }
+function buyCat(el) {
+  const g = state.game; const id = el.dataset.cat;
+  const n = el.dataset.n === 'max' ? g.maxBuy(id) : Number(el.dataset.n);
+  if (n > 0 && g.buyCat(id, n)) { sound.ui('click'); replay(el, 'squish'); save(); } else fail(el);
+  ui.refresh();
+}
+function buyProject(el) {
+  if (state.game.buyProject(el.dataset.project)) { sound.ui('click'); save(); } else fail(el);
+  ui.refresh();
+}
+function reknit() {
+  if (!state.game.reknit()) return;
+  sound.ui('click'); ui.closeModal(); state.windTurns = 99; save(); ui.refresh();
 }
 
-function smack(lane) {
-  if (state.phase !== 'play') return;
-  const hit = state.game.smack(lane);
-  scene.handle(state.game.events);
-  const btn = document.querySelector(`[data-lane="${lane}"]`);
-  btn.classList.add(hit ? 'flash' : 'miss');
-  setTimeout(() => btn.classList.remove('flash', 'miss'), 120);
-  render();
-  checkOver();
-}
-
-function checkOver() {
-  const g = state.game;
-  if (!g.over || state.phase !== 'play') return;
-  state.phase = 'over';
-  const newBest = g.score > bestScore();
-  if (newBest) localStorage.setItem(BEST_KEY, String(g.score));
-  banner('GAME OVER', 'lose');
-  setTimeout(() => modal(`<h1>GAME OVER</h1><p>You smacked <b>${g.score}</b> slimes${newBest ? ' — new best!' : '.'}</p>
-    <button class="btn gold fight" data-act="start">PLAY AGAIN</button>`), 900);
-  render();
-}
-
-let last = performance.now();
-let acc = 0;
-function frame(now) {
-  const dt = Math.min(0.1, (now - last) / 1000);
-  last = now;
-  if (state.phase === 'play') {
-    acc += dt;
-    while (acc >= STEP) {
-      acc -= STEP;
-      state.game.step(STEP);
-      scene.handle(state.game.events);
-      if (state.game.events.length) render();
-      checkOver();
-    }
-  }
-  scene.update(dt);
-  scene.draw();
-  requestAnimationFrame(frame);
-}
-
+// ---------- clicks and keys ----------
 document.addEventListener('click', (ev) => {
-  const t = ev.target.closest('[data-lane],[data-act]');
+  const t = ev.target.closest('[data-act],[data-cat],[data-project]');
   if (!t) return;
-  if (t.dataset.lane !== undefined) smack(Number(t.dataset.lane));
-  else if (t.dataset.act === 'start') start();
+  if (ev.detail && t.tagName === 'BUTTON') t.blur(); // so Space (tug) never re-presses it
+  const d = t.dataset;
+  if (d.cat) return buyCat(t);
+  if (d.project) return buyProject(t);
+  switch (d.act) {
+    case 'start': return start();
+    case 'close': sound.ui('close'); ui.closeModal(); return ui.refresh();
+    case 'reknit': return reknit();
+    case 'settings': sound.ui('open'); return ui.showSettings(false);
+    case 'wipe': sound.ui(d.armed ? 'close' : 'error'); return d.armed ? wipe() : ui.showSettings(true);
+    case 'mute': setMuted(!settings.muted); sound.ui('click'); if (state.modal === 'settings') ui.showSettings(false); return;
+    case 'music':
+      sound.unlock(); settings.music = !settings.music; sound.setMusic(settings.music); saveSettings(); sound.ui('click');
+      return ui.showSettings(false);
+    default:
+  }
 });
+document.addEventListener('input', (ev) => {
+  if (ev.target.id !== 'volSlider') return;
+  sound.unlock();
+  settings.volume = Number(ev.target.value) / 100;
+  ev.target.style.setProperty('--v', `${ev.target.value}%`);
+  sound.setVolume(settings.volume);
+  if (settings.muted && settings.volume > 0) { settings.muted = false; sound.setMuted(false); document.querySelector('.toggle[data-act="mute"]')?.classList.add('on'); }
+  syncAudioUi(); saveSettings();
+});
+// Disabled buttons swallow clicks, so a press on one is caught here to give the "can't afford" feedback.
+document.addEventListener('pointerdown', (ev) => {
+  sound.unlock();
+  const b = ev.target.closest?.('button:disabled');
+  if (b) fail(b);
+}, true);
 document.addEventListener('keydown', (ev) => {
-  const n = Number(ev.key);
-  if (n >= 1 && n <= RULES.lanes) smack(n - 1);
-  else if (ev.code === 'Space' && state.phase !== 'play') { ev.preventDefault(); start(); }
+  sound.unlock();
+  if (ev.target.tagName === 'INPUT' || ev.metaKey || ev.ctrlKey || ev.altKey) return;
+  if (state.modal === 'title') { if (ev.key === 'Enter' || ev.code === 'Space') { ev.preventDefault(); start(); } return; }
+  if (ev.key === 'm' || ev.key === 'M') return setMuted(!settings.muted);
+  if (ev.key === 'Escape' && state.modal && state.modal !== 'done') { ui.closeModal(); return; }
+  if (ev.code === 'Space') { ev.preventDefault(); if (!ev.repeat && !state.modal) tap(); }
 });
 
-// Tooltips: any element with data-tip (HTML allowed).
-const tip = $('tip');
-document.addEventListener('mousemove', (ev) => {
-  const el = ev.target.closest('[data-tip]');
-  if (!el) { tip.classList.remove('on'); return; }
-  tip.innerHTML = el.dataset.tip;
-  tip.classList.add('on');
-  tip.style.left = `${Math.min(window.innerWidth - tip.offsetWidth - 8, ev.clientX + 14)}px`;
-  tip.style.top = `${Math.min(window.innerHeight - tip.offsetHeight - 8, ev.clientY + 16)}px`;
+// ---------- winding: drag circles around the ball ----------
+const drag = { id: null, a: 0, turns: 0, t0: 0 };
+let pending = 0;
+const TAU = Math.PI * 2;
+function local(ev) { const r = canvas.getBoundingClientRect(); return { x: ev.clientX - r.left, y: ev.clientY - r.top }; }
+function overBall(p) { const b = scene.ball(); return !!b && Math.hypot(p.x - b.x, p.y - b.y) <= b.r * 1.25 + 24; }
+canvas.addEventListener('pointerdown', (ev) => {
+  if (state.phase !== 'play' || state.game.done || ev.button > 0) return;
+  const p = local(ev);
+  const k = scene.knotAt(p.x, p.y, state.game);
+  if (k != null) { ev.preventDefault(); state.game.untie(k); return; }
+  if (!overBall(p)) return;
+  ev.preventDefault();
+  try { canvas.setPointerCapture(ev.pointerId); } catch { /* synthetic pointer */ }
+  const b = scene.ball();
+  scene.pointer?.(p.x, p.y);
+  Object.assign(drag, { id: ev.pointerId, a: Math.atan2(p.y - b.y, p.x - b.x), turns: 0, t0: performance.now() });
+  canvas.classList.add('grabbing'); ui.dragging = true;
 });
-
-// Whole-number scale for the canvas so pixels stay square.
-function fit() {
-  const wide = window.innerWidth > 1060;
-  const avail = wide ? window.innerWidth - 32 - 14 - 420 : window.innerWidth - 40;
-  const availH = window.innerHeight - 70 - 140;
-  const s = Math.max(1, Math.min(4, Math.floor(avail / W), Math.max(2, Math.floor(availH / H))));
-  document.documentElement.style.setProperty('--s', s);
-  scene.scale = s;
+canvas.addEventListener('pointermove', (ev) => {
+  const p = local(ev);
+  if (drag.id === ev.pointerId) {
+    scene.pointer?.(p.x, p.y);
+    const b = scene.ball();
+    if (Math.hypot(p.x - b.x, p.y - b.y) < 6) return; // the angle is noise right at the centre
+    const a = Math.atan2(p.y - b.y, p.x - b.x);
+    let d = a - drag.a;
+    if (d > Math.PI) d -= TAU; else if (d < -Math.PI) d += TAU;
+    drag.a = a;
+    const t = Math.abs(d) / TAU;
+    drag.turns += t; pending += t;
+    return;
+  }
+  if (state.phase !== 'play' || state.game.done) { canvas.classList.remove('grab', 'knot'); return; }
+  const knot = scene.knotAt(p.x, p.y, state.game) != null;
+  canvas.classList.toggle('knot', knot);
+  canvas.classList.toggle('grab', !knot && overBall(p));
+});
+function endDrag(ev) {
+  if (drag.id !== ev.pointerId) return;
+  if (ev.type === 'pointerup' && drag.turns < 0.08 && performance.now() - drag.t0 < 450) tap();
+  drag.id = null; ui.dragging = false;
+  canvas.classList.remove('grabbing');
+}
+canvas.addEventListener('pointerup', endDrag);
+canvas.addEventListener('pointercancel', endDrag);
+canvas.addEventListener('contextmenu', (ev) => ev.preventDefault());
+// Called every frame: wind the turns the pointer produced, at most MAX_TPS turns per second.
+function flushWind(dt) {
+  if (pending <= 0) return;
+  const take = Math.min(pending, MAX_TPS * Math.max(dt, 1 / 240));
+  pending = Math.min(pending - take, 1); // a fast flick still counts once, never more
+  if (state.phase !== 'play' || state.game.done) { pending = 0; return; }
+  state.game.wind(take); scene.spin(take); state.windTurns += take;
 }
 
-$('lanes').innerHTML = Array.from({ length: RULES.lanes }, (_, i) => `<button class="btn lane" data-lane="${i}">SMACK<kbd>${i + 1}</kbd></button>`).join('');
-const sprites = await loadSprites(['slime', 'heart', 'coin', 'grass', 'tree']);
-await document.fonts.ready;
-const scene = new Scene($('scene'), sprites, $('floaters'));
-fit();
+// ---------- layout ----------
+const fit = () => scene.resize();
+new ResizeObserver(fit).observe($('stageWrap'));
 window.addEventListener('resize', fit);
-render();
-modal(`<div class="hero-row"><img src="assets/sprites/slime.png" class="px" alt=""></div><h1>SLIME<br>SMACK</h1>
-  <p>Smack the slime's lane before it escapes.</p><button class="btn gold fight" data-act="start">PLAY</button>`);
+
+// ---------- loop ----------
+function dispatch(ev) { const g = state.game; scene.handle(ev, g); sound.handle(ev, g); ui.handle(ev, g); }
+// Step the game by `sec` seconds of game time (60 steps a second), then draw the panels once.
+function advance(sec) {
+  const n = Math.round(Math.max(0, sec) * 60);
+  for (let i = 0; i < n; i++) { state.game.step(STEP); const ev = state.game.drain(); if (ev.length) dispatch(ev); }
+  ui.refresh();
+}
+// After the tab slept (no animation frames): up to 30 s are played live, the rest pays as time away.
+function catchUp(sec) {
+  const live = Math.min(sec, 30);
+  advance(live);
+  if (sec - live > 0) {
+    const r = state.game.applyOffline(sec - live);
+    dispatch(state.game.drain());
+    if (sec > 60 && r.yarn > 0 && !state.modal) ui.showAway({ ...r, away: sec });
+  }
+}
+
+let last = performance.now(); let acc = 0; let lastUi = 0; let lastSave = performance.now(); let lastModal = null;
+function frame(now) {
+  requestAnimationFrame(frame); // first, so one bad frame never stops the game
+  let dt = (now - last) / 1000; last = now;
+  if (dt > 2 && !manual && state.phase === 'play') { catchUp(dt); dt = 0; }
+  dt = Math.min(dt, 0.25);
+  flushWind(dt);
+  if (!manual && state.phase === 'play') {
+    acc += dt;
+    while (acc >= STEP) { acc -= STEP; state.game.step(STEP); }
+  }
+  const g = state.game;
+  const ev = g.drain();
+  dispatch(ev);
+  sound.update(dt, g);
+  ui.refreshMomentum();
+  if (now - lastUi > 100) { lastUi = now; ui.refresh(); }
+  if (now - lastSave > 10000) { lastSave = now; save(); }
+  if (state.modal !== lastModal) { if (state.modal === 'away') sound.ui('open'); lastModal = state.modal; }
+  scene.update(dt, g);
+  scene.draw(g);
+}
+document.addEventListener('visibilitychange', () => { if (document.hidden) save(); });
+window.addEventListener('pagehide', save);
+
+// ---------- boot ----------
+await document.fonts.ready;
+syncAudioUi();
+const opening = loadSave();
+fit();
+ui.refresh();
+if (state.phase === 'title') ui.showTitle(); else showOpening(opening);
 requestAnimationFrame(frame);
 
 // Hooks for the browser smoke test (tests/smoke.mjs). Keep these.
-window.__pw = { state, start, smack };
+window.__pw = { state, game: () => state.game, advance, save, load, wipe, scene, sound, ui, start, tap };
 document.body.dataset.ready = '1';

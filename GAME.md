@@ -1,17 +1,19 @@
-# Game design
+# Game design: Unwind the World
 
-Fill this in before writing code. Keep it under one page. Mark guesses made without the person's input with **(guess)**.
-
-- **Title:**
-- **One-line pitch:**
-- **Core mechanic (the one verb):**
-- **Loop:** what one 1 to 3 minute run looks like
-- **Win / lose / score:**
-- **Controls:** mouse or tap first; keys as shortcuts
-- **Screen:** top bar (what it shows), the pixel play area (320x180 canvas), the panels around it, modals
-- **Art:** sprite list (from `art_sources/atlas` or a credited pack) and the canvas backdrop
-- **Juice:** hit flashes, particles, shake, floating numbers, sounds (if any)
-- **Out of scope:**
-- **Playtest bot:** how the bot plays, and what it checks
-
-(The sample "Slime Smack": smack the lane a slime pops out of before it escapes. 3 hearts; a wrong lane or an escape costs one. It speeds up. Score = slimes smacked.)
+- **Title:** Unwind the World
+- **Tagline:** The world is a ball of yarn. You have one kitten.
+- **Why (itch.io scan, 2026-12-18):** the incremental tag's newest and most popular pages are full of "huge job, tiny tool" games (Move the Mountain with a Spoon, Melt the Ice Mountain, Fill the Ocean, Snowball Roll, DeCube, MOHOLE). Our own best performer, Core Sample (dig to the core), rides the same pull. Cats are the other big idle draw of 2026 (Bongo Cat peaked at 210k players). This puts the two together, with a look nobody else in the tag has (knitted felt), and sound on every action.
+- **Core mechanic (the one verb):** wind the world. Drag circles around the ball to reel yarn off it; a click is a small tug. Winding builds momentum (up to 3x, 4x with the Ball Winder) that fades when you stop.
+- **Loop (1 to 3 minutes):** wind, buy a cat, buy a knitting project when it is affordable, untie a knot when one appears, watch the ball shrink. Every few minutes a new cat or project or layer.
+- **Cats (idle):** Kitten, Tabby, Chonk, Siamese, Maine Coon, Sphynx, Lion, Cosmic Cat. Each pulls meters per second; each costs 15% more than the last of its kind. You start with one kitten. A cat is revealed once you have earned 40% of its price.
+- **Knitting projects (upgrades):** 30 one-time projects: gear for each cat (2x at 5 owned, 3x at 25 owned; the cats wear it in the scene), needles (winding x2, x3, and turns that also pull a share of the cats' rate), catnip (all cats), Ball Winder (momentum), Laser Pointer and Feather Wand (knots), Spinning Wheel and Great Loom (yarn value), Cat Bed and Heated Blanket (offline time).
+- **Layers:** the world has five layers, outside in: Meadow Wool, Ocean Cotton, Bedrock Tweed, Magma Mohair, Golden Core Silk. Deeper yarn is fancier: each meter pays 1, 1.5, 2, 3, 4 Yarn. Breaking into a layer is a big moment (banner, chime, the ball changes color and texture).
+- **Knots:** every 45 to 90 seconds a knot appears on the ball for 13 seconds. Click it: a Bundle pays 60 seconds of cat production (or 25 turns, whichever is more), a Frenzy makes the cats pull 7x for 15 seconds.
+- **Win / endless:** unwinding the Golden Core finishes the world (about 45 minutes active, about 3.5 hours idle). The ending screen shows time, cats and knots. Then "Knit a new world": a world 6x longer, cats and projects reset, every finished world doubles cats and winding for good. Endless.
+- **Idle and saves:** autosave to localStorage every 10 seconds, on purchase and when the tab hides. Offline: cats pull at 50% for up to 2 hours (Cat Bed: 8 hours; Heated Blanket: 100% for 12 hours). A "while you were away" card on return. Settings: volume, mute, music, wipe save.
+- **Controls:** mouse or touch. Drag circles on the ball to wind, click to tug, click a knot to untie. Shop buttons buy 1, 10 or max cats. Keys: Space tugs, M mutes.
+- **Screen (1280x720):** top bar (Yarn, Yarn/s, world progress with layer marks, settings, mute). Left: the cat shop. Centre: the stage canvas (the ball, the cats around it, the yarn trailing to a growing pile, momentum ring). Right: knitting projects and stats. Modals: title, away earnings, layer reached, world unwound, settings.
+- **Art (not pixel art): knitted felt.** Everything looks hand-made from felt and yarn: soft cream felt panels with dashed stitch borders, the world as a yarn ball with visible strands and knitted continents, cats as felt appliqué shapes (flat shapes, stitched outlines, button eyes) that wear the knitted gear you buy, a deep indigo felt night sky with cross-stitch stars. Drawn in code on a full-resolution canvas (`scene.js`). Fonts: Fuzzy Bubbles (headings, buttons) and Quicksand (text), both OFL.
+- **Audio:** all synthesized with WebAudio (`audio.js`). Winding: a soft yarn whirr that rises in pitch with momentum. Tug: a muffled pluck. Buying a cat: a meow (a different voice per cat) and a felt "pop". Project done: knitting-needle clicks and a chime. Knot appears: a little bell; untie: a twang and a sparkle; Frenzy: a playful run of notes. Layer break: a rising arpeggio and a thump. World done: a music-box fanfare. Background: a quiet purr that grows with your cats and an optional music-box lullaby.
+- **Out of scope:** more than one prestige currency, achievements, cloud saves, cat names or breeding, any second screen.
+- **Playtest bot:** winds 1.5 turns a second, unties knots after a 1 to 4 second delay, buys whatever pays back fastest. Checks: rules (winding, momentum, layers, cats, projects, knots, offline, save and load, reknit), the active bot finishes world 1 in 30 to 60 minutes, an idle bot (buys, never winds) finishes in under 5 hours, winding beats not winding, a player who never buys (winding only) needs over 20 minutes for the Meadow layer and stays near the surface for an hour.
