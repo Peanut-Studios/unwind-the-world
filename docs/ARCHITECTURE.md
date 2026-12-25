@@ -3,8 +3,11 @@
 Plain ES modules, no build. Rules are pure (`data.js`, `logic.js`, `bot.js`, `rng.js`: no DOM, run in Node).
 
 ## Rules (done, owned by the lead)
-- `data.js`: `RULES`, `LAYERS` (id, name, value, length, colors[3], note), `CATS` (id, name, rate, cost, coat[3] = main/dark/light felt colors, blurb), `PROJECTS` (id, name, cost, need?, effect, wear?, desc), `THEME`, `SAVE_KEY`.
-- `logic.js`: `class Game`, `fmt(n)`, `fmtMeters(m)`, `fmtTime(s)`, `CAT_BY_ID`, `PROJECT_BY_ID`.
+- `data.js`: `RULES` (incl. `milestones`, `windRadius`, `windMinRadius`, `windMinCredit`, `knotWarn`), `LAYERS` (id, name, value, length, colors[3], note), `CATS` (id, name, rate, cost, coat[3] = main/dark/light felt colors, blurb), `PROJECTS` (id, name, cost, need?, effect, wear?, desc), `THEME`, `SAVE_KEY`, `WORLDS` (per world: id, name, rule, ruleText, sky colors or null, layers[5] overrides {name, colors, note} or null), `HEIRLOOMS` (id, name, max, effect, desc), `LEGACY_V1` (old layer lengths for save migration).
+- `logic.js`: `class Game`, `fmt(n)`, `fmtMeters(m)`, `fmtTime(s)`, `CAT_BY_ID`, `PROJECT_BY_ID`, `HEIRLOOM_BY_ID`.
+  - Worlds: `world` (0 = Earth), `worldInfo()` → {id, name (e.g. 'Candy Planet', 'Earth II'), rule, ruleText, sky, index}, `layerInfo(i)` → the layer as this world shows it ({name, colors, note, fiber, value, ...}). ALWAYS use `game.layerInfo(i)` for layer names and colors, never `LAYERS[i]` directly.
+  - Heirlooms: `heirlooms {id: level}`, `pendingPicks` (heirlooms still to choose), `heirloomOffer` (ids on offer), `pickHeirloom(id)`.
+  - New derived: `layerLeft()` meters to the next layer, `flow` (Yarn/s actually earned, cats + winding, smoothed), `bestFlow`, `catYarnRate(id)` Yarn/s per cat, `catGain(id, n)` Yarn/s that buying n adds (milestones included), `bestCat()` the best-value cat id, `milestones(n)`, `nextMilestone(n)`, `projectCost(p)` (ALWAYS use this, never `p.cost`: prices scale per world and with heirlooms), `knotValue()` → bundle {kind, yarn, meters, seconds} or frenzy {kind, mult, seconds}, `frenzySeconds()`, `frenzyMult()`, `holdKnots` (set true while a window covers the ball: knots wait), `momentumDecay()`.
   - State read by views: `yarn, lifetimeYarn, worldYarn, unwound, layer, done, world, cats{id:n}, seen{id:true}, projects[ids], momentum (0..1), knot ({id, kind:'bundle'|'frenzy', u, v, life} or null; u,v in -1..1 = position on the ball's face, x right, y down), frenzy (seconds left), time, worldTime, turns, knotsUntied`.
   - Derived: `rate()` m/s from cats (with frenzy), `yarnRate()`, `yarnPerMeter()`, `metersPerTurn()`, `momentumMult()`, `momentumMax()`, `layerProgress()` (0..1 in the current layer), `worldProgress()`, `layerStart(i)`, `layerLength(i)`, `worldLength()`, `remaining()`, `catRate(id)`, `catCost(id, n)`, `maxBuy(id)`, `shopProjects()`, `needMet(p)`, `canBuyProject(id)`, `has(id)`, `offline()` → {hours, pct}.
   - Verbs: `step(dt)`, `wind(turns)`, `tap()`, `buyCat(id, n)`, `buyProject(id)`, `untie(id)`, `reknit()`, `applyOffline(seconds)` → {seconds, capped, meters, yarn}.
@@ -12,8 +15,9 @@ Plain ES modules, no build. Rules are pure (`data.js`, `logic.js`, `bot.js`, `rn
   - `drain()` returns and clears the event list. Events (`type` plus fields):
     - `wind` {turns, meters, yarn} · `tap` {meters}
     - `buyCat` {id, n, first, cost} · `project` {id, wear} · `reveal` {id} (a new cat shows in the shop)
-    - `knotSpawn` {id, kind} · `knotGone` {id} · `untie` {id, kind, meters?, yarn?, seconds?, mult?} · `frenzyEnd`
-    - `layer` {index} (just broke into LAYERS[index]) · `worldDone` {world, time} · `reknit` {world}
+    - `knotSpawn` {id, kind} · `knotGone` {id} · `untie` {id, kind, meters?, yarn?, seconds?, mult?} · `wind` and `untie` carry `yarn` (show Yarn to players, not meters) · `frenzyEnd`
+    - `layer` {index} (just broke into layer index) · `worldDone` {world, time} · `reknit` {world}
+    - `milestone` {id, count, x} (a cat kind just doubled) · `heirloom` {id, level}
 - `bot.js`: `class Bot` (`decide(game, dt)` → list of actions `{type:'wind', turns} | {type:'untie', id} | {type:'buyCat', id, n} | {type:'project', id} | {type:'reknit'}`), `apply(game, action)`.
 
 ## Main loop (main.js)
