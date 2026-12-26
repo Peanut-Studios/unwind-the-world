@@ -22,7 +22,7 @@ export class Bot {
     const ypm = g.yarnPerMeter();
     const catRate = g.rate(true);
     const windMps = this.turnsPerSec * g.metersPerTurn();
-    if (act.type === 'buyCat') return g.catRate(act.id) * act.n * ypm + this.turnsPerSec * g.windFromRate() * g.catRate(act.id) * act.n * ypm;
+    if (act.type === 'buyCat') { const gn = g.catGain(act.id, act.n); return gn + this.turnsPerSec * g.windFromRate() * gn * g.momentumMult(); }
     const p = PROJECTS.find((x) => x.id === act.id); const e = p.effect;
     switch (e.kind) {
       case 'cat': return g.cats[e.cat] * g.catRate(e.cat) * (e.x - 1) * ypm;
@@ -31,7 +31,7 @@ export class Bot {
       case 'windFromRate': return this.turnsPerSec * e.pct * catRate * g.momentumMult() * ypm;
       case 'momentum': return windMps * (e.add / g.momentumMax()) * ypm;
       case 'value': return (catRate + windMps) * (e.x - 1) * ypm;
-      case 'knotRate': case 'knotReward': return this.untieKnots ? catRate * ypm * 0.15 : 0;
+      case 'knotRate': case 'knotReward': case 'frenzyTime': return this.untieKnots ? catRate * ypm * 0.15 : 0;
       case 'offline': return catRate * ypm * 0.05;
       default: return 0;
     }
@@ -45,7 +45,7 @@ export class Bot {
       if (!g.seen[c.id]) continue;
       opts.push({ type: 'buyCat', id: c.id, n: 1, cost: g.catCost(c.id, 1) });
     }
-    for (const p of g.shopProjects()) opts.push({ type: 'project', id: p.id, cost: p.cost });
+    for (const p of g.shopProjects()) opts.push({ type: 'project', id: p.id, cost: g.projectCost(p) });
     let best = null; let bestScore = Infinity;
     const income = Math.max(1e-9, g.yarnRate() + this.turnsPerSec * g.metersPerTurn() * g.yarnPerMeter());
     for (const o of opts) {
@@ -59,10 +59,17 @@ export class Bot {
     return best && best.cost <= g.yarn ? best : null;
   }
 
-  // Actions to take this tick: [{type:'wind', turns} | {type:'untie', id} | {type:'buyCat', id, n} | {type:'project', id} | {type:'reknit'}]
+  // Heirloom preference: strongest first for a winder, cats first for an idler.
+  pickHeirloom(g) {
+    const order = this.turnsPerSec > 0 ? ['cattree', 'needles', 'pattern', 'spindle', 'thimble', 'swift', 'basket', 'lap'] : ['cattree', 'pattern', 'basket', 'lap', 'spindle', 'thimble', 'needles', 'swift'];
+    return [...g.heirloomOffer].sort((a, b) => order.indexOf(a) - order.indexOf(b))[0];
+  }
+
+  // Actions to take this tick: [{type:'wind', turns} | {type:'untie', id} | {type:'buyCat', id, n} | {type:'project', id} | {type:'reknit'} | {type:'heirloom', id}]
   decide(g, dt) {
     const acts = [];
     if (g.done) { acts.push({ type: 'reknit' }); return acts; }
+    if (g.pendingPicks > 0 && g.heirloomOffer.length) { acts.push({ type: 'heirloom', id: this.pickHeirloom(g) }); return acts; }
     if (this.turnsPerSec > 0) acts.push({ type: 'wind', turns: this.turnsPerSec * dt });
     if (g.knot && this.untieKnots) {
       if (this.knotSeen !== g.knot.id) { this.knotSeen = g.knot.id; this.knotDelay = this.reaction * (0.5 + this.rng.next()); }
@@ -87,6 +94,7 @@ export function apply(g, a) {
     case 'buyCat': return g.buyCat(a.id, a.n);
     case 'project': return g.buyProject(a.id);
     case 'reknit': return g.reknit();
+    case 'heirloom': return g.pickHeirloom(a.id);
     default: return null;
   }
 }

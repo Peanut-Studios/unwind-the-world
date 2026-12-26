@@ -40,26 +40,28 @@
       <svg class="brand-ball" viewBox="0 0 24 24" aria-hidden="true"><use href="#iYarn"/></svg>
       <div class="brand-t"><span>Unwind</span><span>the World</span></div>
     </div>
+    <!-- Settings and mute sit on the left: itch.io draws its own buttons over the embed's top-right corner. -->
+    <div class="tools">
+      <button class="iconbtn" data-act="settings" data-tip="Settings" aria-label="Settings"><svg aria-hidden="true"><use href="#iGear"/></svg></button>
+      <button class="iconbtn" data-act="mute" id="muteBtn" data-tip="Mute or unmute (M)" aria-label="Mute"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4z" fill="currentColor"/><path class="waves" d="M16 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path class="cross" d="M16 9l6 6M22 9l-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
+      <span class="saved" id="saved" data-tip="Saved on this device">saved</span>
+    </div>
 
     <div class="stat yarn" data-tip="<h4>Yarn</h4>Every meter pulled off the world pays Yarn. Deeper layers pay more. Spend it on cats and knitting projects.">
       <svg class="ico" aria-hidden="true"><use href="#iYarn"/></svg>
       <div><b id="yarn">0</b><small>Yarn</small></div>
     </div>
-    <div class="stat rate" data-tip="<h4>Yarn per second</h4>What your cats pull on their own. Winding adds on top.">
+    <div class="stat rate" id="rateStat" data-tip="<h4>Yarn per second</h4>What you are earning right now: cats plus winding.">
       <svg class="ico" aria-hidden="true"><use href="#iSpool"/></svg>
-      <div><b id="yarnRate">0</b><small id="metersRate">0 m/s</small></div>
+      <div><b id="yarnRate">0</b><small id="metersRate">cats 0/s</small></div>
     </div>
 
     <div class="world" id="worldBox">
-      <div class="world-line"><span class="world-name" id="layerName">Meadow Wool</span><span class="world-pct" id="layerPct">0%</span><span class="world-left" id="worldLeft"></span></div>
+      <div class="world-line"><span class="world-name" id="layerName">Meadow Wool</span><span class="layer-of" id="layerOf">Layer 1 of 5</span><span class="world-pct" id="layerPct">0%</span></div>
       <div class="progress" id="progress" role="progressbar" aria-label="World unwound" aria-valuemin="0" aria-valuemax="100"></div>
+      <div class="world-left" id="worldLeft"></div>
     </div>
-
-    <div class="tools">
-      <span class="saved" id="saved" data-tip="Saved on this device">saved</span>
-      <button class="iconbtn" data-act="settings" data-tip="Settings" aria-label="Settings"><svg aria-hidden="true"><use href="#iGear"/></svg></button>
-      <button class="iconbtn" data-act="mute" id="muteBtn" data-tip="Mute or unmute (M)" aria-label="Mute"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4z" fill="currentColor"/><path class="waves" d="M16 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path class="cross" d="M16 9l6 6M22 9l-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
-    </div>
+    <div class="corner" aria-hidden="true"></div>
   </header>
 
   <main class="layout">
@@ -72,16 +74,21 @@
       <div class="stage-wrap" id="stageWrap">
         <canvas id="scene"></canvas>
         <div class="stage-top">
-          <div class="pill world-pill" id="worldPill">World 1</div>
-          <div class="momentum" id="momentum" data-tip="<h4>Momentum</h4>Keep winding to build it up: it multiplies every turn. It fades when you stop.">
-            <span class="m-lbl">momentum</span><b id="momentumVal">x1.0</b><i class="m-bar"><i id="momentumFill"></i></i>
+          <div class="stage-left">
+            <div class="pill world-pill" id="worldPill">World 1 · Earth</div>
+            <button class="pill knot-pill" id="knotPill" data-act="untie" hidden><span class="k-ring"><svg aria-hidden="true"><use href="#iKnot"/></svg></span><span class="k-txt"><b id="knotHead">Knot</b><small id="knotSub">click to untie</small></span></button>
+          </div>
+          <div class="stage-right">
+            <div class="momentum" id="momentum" data-tip="<h4>Momentum</h4>Keep winding to build it up: it multiplies every turn. It fades when you stop. Big circles around the world count fully; tiny ones count less.">
+              <span class="m-lbl">momentum</span><b id="momentumVal">x1.0</b><i class="m-bar"><i id="momentumFill"></i></i>
+          </div>
+            <div class="pill frenzy-pill" id="frenzyPill" hidden></div>
           </div>
         </div>
         <div class="stage-mid">
-          <div class="hint" id="hint"><svg aria-hidden="true"><use href="#iSpin"/></svg><span>Drag circles on the world to unwind it</span></div>
-          <div class="pill frenzy-pill" id="frenzyPill" hidden></div>
-          <div class="pill knot-pill" id="knotPill" hidden><svg aria-hidden="true"><use href="#iKnot"/></svg><span>A knot! Click it</span></div>
+          <div class="hint" id="hint"><svg aria-hidden="true"><use href="#iSpin"/></svg><span>Drag big circles around the world to unwind it</span></div>
         </div>
+        <div class="layer-banner" id="layerBanner" hidden></div>
       </div>
     </section>
 

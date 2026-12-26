@@ -51,7 +51,8 @@ async function windDrag(turns = 2, stepsPerTurn = 12) {
     const ball = window.__pw.scene.ball();
     return { x: r.left + ball.x, y: r.top + ball.y, r: ball.r };
   });
-  const rad = b.r * 0.75;
+  // Big circles count in full (small scribbles earn less): at least 0.7 x max(r, 140) px.
+  const rad = Math.max(b.r * 0.9, 104);
   await page.mouse.move(b.x + rad, b.y);
   await page.mouse.down();
   const steps = Math.round(turns * stepsPerTurn);
@@ -73,11 +74,33 @@ async function clickKnot() {
   return !!p;
 }
 
-// Close any open modal that offers [data-act="close"].
+// Close any open modal that offers [data-act="close"]; on the heirloom card, pick the first heirloom.
+const seenModals = new Set();
 async function closeModal() {
+  const m = await page.evaluate(() => window.__pw.state.modal);
+  if (m) seenModals.add(m);
+  const h = page.locator('[data-heirloom]:visible');
+  if (await h.count()) { await h.first().click(CLICK); return true; }
   const loc = page.locator('[data-act="close"]:visible');
   if (await loc.count()) { await loc.first().click(CLICK); return true; }
   return false;
+}
+
+// Wind one circle that passes straight over the knot, starting on the far side of the ball.
+async function windAcrossKnot() {
+  const p = await page.evaluate(() => {
+    const r = document.getElementById('scene').getBoundingClientRect();
+    const k = window.__pw.scene.knotScreen(window.__pw.game()); const b = window.__pw.scene.ball();
+    return k ? { x: r.left + b.x, y: r.top + b.y, kx: r.left + k.x, ky: r.top + k.y } : null;
+  });
+  if (!p) return false;
+  const a0 = Math.atan2(p.ky - p.y, p.kx - p.x); const rad = Math.hypot(p.kx - p.x, p.ky - p.y);
+  const start = a0 + Math.PI; // opposite the knot
+  await page.mouse.move(p.x + Math.cos(start) * rad, p.y + Math.sin(start) * rad);
+  await page.mouse.down();
+  for (let i = 1; i <= 16; i++) { const a = start + (i / 16) * Math.PI * 2; await page.mouse.move(p.x + Math.cos(a) * rad, p.y + Math.sin(a) * rad); }
+  await page.mouse.up();
+  return true;
 }
 
 // Advance the clock up to `sec` game seconds, stopping early when a knot appears, a modal
@@ -96,7 +119,7 @@ const advance = (sec) => page.evaluate((n) => {
 }, sec);
 
 // Ask the in-page bot for its next buy and click the real button. Returns true if bought.
-const clicks = { cat: 0, project: 0, knot: 0, failed: 0 };
+const clicks = { cat: 0, project: 0, knot: 0, dragKnot: 0, failed: 0 };
 const catKindsClicked = new Set();
 async function buyOnce() {
   const b = await page.evaluate(() => { const x = window.__bot.bestBuy(window.__pw.game()); return x ? { type: x.type, id: x.id } : null; });
@@ -142,6 +165,13 @@ try {
     // A knot: click it on the canvas.
     if (s.knot) {
       if (!shots.knot) { await shot('4-knot.png'); shots.knot = true; }
+      // The first few knots: wind across them (that unties them too); later ones: click.
+      if (clicks.dragKnot < 2 && (await windAcrossKnot())) {
+        const after = await st();
+        if (after.knotsUntied > s.knotsUntied) clicks.dragKnot += 1;
+        else { await clickKnot(); const a2 = await st(); if (a2.knotsUntied > s.knotsUntied) clicks.knot += 1; }
+        continue;
+      }
       if (await clickKnot()) {
         const after = await st();
         if (after.knotsUntied > s.knotsUntied) clicks.knot += 1;
@@ -171,6 +201,8 @@ try {
   check(catKindsClicked.size >= 5, `the bot bought at least 5 cat kinds by clicking (${catKindsClicked.size})`);
   check(clicks.project >= 5, `the bot bought projects by clicking (${clicks.project})`);
   check(clicks.knot >= 1, `a knot was untied by clicking it on the canvas (${clicks.knot})`);
+  check(clicks.dragKnot >= 1, `winding across a knot unties it (${clicks.dragKnot})`);
+  check(!seenModals.has('layer'), 'no window pops up for a new layer (a banner shows instead)');
 
   // The world-done modal: screenshot, then knit a new world.
   await page.locator('[data-act="reknit"]:visible').first().waitFor({ state: 'visible', timeout: 15000 });
@@ -178,8 +210,17 @@ try {
   await shot('5-done.png');
   await page.locator('[data-act="reknit"]:visible').first().click(CLICK);
   await page.waitForFunction(() => window.__pw.game().world === 1 && !window.__pw.game().done);
+  // Keep an heirloom: three cards, click one.
+  await page.locator('[data-heirloom]:visible').first().waitFor({ state: 'visible', timeout: 10000 });
+  await page.waitForTimeout(400);
+  await shot('5b-heirloom.png');
+  check((await page.locator('[data-heirloom]:visible').count()) === 3, 'a finished world offers three heirlooms');
+  await page.locator('[data-heirloom]:visible').first().click(CLICK);
+  await page.waitForFunction(() => window.__pw.game().pendingPicks === 0 && !window.__pw.state.modal);
   s = await st();
-  check(s.world === 1 && s.cats.kitten === 1 && s.projects.length === 0, 'Knit a new world starts world 2 with one kitten');
+  const w2 = await page.evaluate(() => ({ id: window.__pw.game().worldInfo().id, heir: Object.keys(window.__pw.game().heirlooms).length }));
+  check(s.world === 1 && s.cats.kitten >= 1 && s.projects.length === 0 && w2.heir === 1, 'Knit a new world starts world 2 with an heirloom kept');
+  check(w2.id === 'candy', `world 2 is a new planet (${w2.id})`);
   // Play world 2 for a few minutes of game time.
   for (let i = 0; i < 20; i++) {
     s = await st();
@@ -219,6 +260,20 @@ try {
     check(l.yarn > before.yarn && l.unwound > before.unwound, 'three hours away pay offline Yarn, shown on the away card');
     await closeModal();
   }
+
+  // itch.io draws its own buttons over the top-right and bottom-right corners: nothing clickable there.
+  const covered = await page.evaluate(() => {
+    const hit = [];
+    for (const [x0, x1, y0, y1] of [[1140, 1280, 0, 100], [1216, 1280, 656, 720]]) {
+      for (let x = x0; x < x1; x += 8) for (let y = y0; y < y1; y += 8) {
+        for (const el of document.elementsFromPoint(x, y)) {
+          if (el.closest('button, a, input, [data-act], [data-cat], [data-project], [data-heirloom]')) { hit.push(`${x},${y} ${el.tagName}`); break; }
+        }
+      }
+    }
+    return hit;
+  });
+  check(covered.length === 0, `nothing clickable under itch.io's corner buttons${covered.length ? ` (${covered.slice(0, 3).join('; ')})` : ''}`);
 
   // Settings.
   await page.click('[data-act="settings"]', CLICK);
