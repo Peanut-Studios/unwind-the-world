@@ -18,7 +18,7 @@ import { THEME } from '../game/js/data.js';
 
 try { await Promise.all([document.fonts.load('700 40px "Fuzzy Bubbles"'), document.fonts.load('600 16px "Quicksand"')]); } catch (e) { /* fall back to system fonts */ }
 
-// A cosy mid-game moment: the Meadow layer, a family of cats in their knitted gear.
+// A cosy mid-game moment on Earth: the Meadow layer, a family of cats in their knitted gear.
 const g = new Game(3);
 Object.assign(g.cats, { kitten: 4, tabby: 2, chonk: 1, siamese: 1, mainecoon: 1, lion: 1, cosmic: 1 });
 g.projects = ['mittens', 'pompom', 'scarf', 'sweater', 'beret', 'earmuffs', 'crown', 'starscarf'];
@@ -39,6 +39,39 @@ scene.draw(g);
 const cv = document.getElementById('title'); const dpr = window.devicePixelRatio || 1;
 cv.width = 630 * dpr; cv.height = 500 * dpr;
 const c = cv.getContext('2d'); c.scale(dpr, dpr);
+
+// The planets still to come, far off in the sky as tiny yarn balls: a ringed Candy Planet and the Moon.
+const later = (w) => { const gw = new Game(1); gw.world = w; return gw.layerInfo(0).colors; };
+function ringPart(x, y, r, front) {
+  c.save(); c.lineCap = 'round';
+  const arc = () => { c.beginPath(); c.ellipse(x, y, r * 1.75, r * 0.42, -0.32, front ? 0 : Math.PI, front ? Math.PI : Math.PI * 2); };
+  arc(); c.strokeStyle = 'rgba(15,8,35,0.45)'; c.lineWidth = r * 0.34; c.stroke();
+  arc(); c.strokeStyle = '#7fd6b9'; c.lineWidth = r * 0.26; c.stroke();
+  arc(); c.setLineDash([3, 2.5]); c.strokeStyle = 'rgba(255,255,255,0.8)'; c.lineWidth = 1.1; c.stroke();
+  c.restore();
+}
+function candy(x, y, r) {
+  ringPart(x, y, r, false);
+  scene.miniBall(c, x, y, r, later(1), 31);
+  c.save(); c.beginPath(); c.arc(x, y, r, 0, Math.PI * 2); c.clip();
+  const sp = ['#ff5c8a', '#fff1a8', '#7fd6f0', '#ffffff', '#9be08a'];
+  for (let k = 0; k < 9; k++) { const a = k * 2.4; const d = r * (0.2 + (k % 4) * 0.2); c.save(); c.translate(x + Math.cos(a) * d, y + Math.sin(a) * d); c.rotate(a * 1.7); c.fillStyle = sp[k % sp.length]; c.beginPath(); c.roundRect(-3, -1.2, 6, 2.4, 1.2); c.fill(); c.restore(); }
+  c.restore();
+  ringPart(x, y, r, true);
+}
+function moon(x, y, r) {
+  const g0 = c.createRadialGradient(x, y, r * 0.8, x, y, r * 1.9); g0.addColorStop(0, 'rgba(205,215,255,0.28)'); g0.addColorStop(1, 'rgba(205,215,255,0)');
+  c.fillStyle = g0; c.beginPath(); c.arc(x, y, r * 1.9, 0, Math.PI * 2); c.fill();
+  scene.miniBall(c, x, y, r, later(2), 57);
+  c.save(); c.beginPath(); c.arc(x, y, r, 0, Math.PI * 2); c.clip();
+  for (const [dx, dy, cr] of [[-0.3, -0.2, 0.28], [0.35, 0.25, 0.2], [-0.05, 0.5, 0.14]]) {
+    c.fillStyle = 'rgba(70,64,100,0.45)'; c.beginPath(); c.arc(x + dx * r, y + dy * r, cr * r, 0, Math.PI * 2); c.fill();
+    c.setLineDash([2, 1.8]); c.strokeStyle = 'rgba(245,242,255,0.7)'; c.lineWidth = 1; c.beginPath(); c.arc(x + dx * r, y + dy * r, cr * r, Math.PI * 0.9, Math.PI * 2.1); c.stroke(); c.setLineDash([]);
+  }
+  c.restore();
+}
+candy(64, 262, 21);
+moon(572, 90, 18);
 const font = '700 54px "Fuzzy Bubbles", "Quicksand", sans-serif';
 const cols = ['#e0567a', '#f2c443', '#4fb0a5', '#8cc8ea', '#f3c58a', '#b9a6ff', '#a9d17c'];
 function feltLine(text, y, size, rot = 0) {

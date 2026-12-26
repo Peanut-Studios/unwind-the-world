@@ -14,11 +14,15 @@
 //   spin(turns)                the ball turns visibly (positive = clockwise on screen)
 //   pointer(x, y)              optional: where the player's pointer is, so winding floaters rise from it
 import { RULES, LAYERS, CATS, PROJECTS, THEME } from './data.js';
-import { fmt, fmtMeters } from './logic.js';
+import { fmt } from './logic.js';
 
 const TAU = Math.PI * 2;
 const FONT = '"Fuzzy Bubbles", "Quicksand", sans-serif';
-const RADII = [1, 0.84, 0.68, 0.52, 0.36, 0.2]; // outer radius of each layer (fraction of the biggest ball); last = the core's end
+// Outer radius of each layer (fraction of the biggest ball); last = the core's end. The core stays a
+// clearly grabbable ball: 40% of the biggest size when you break into it, 26% at the very end.
+const RADII = [1, 0.86, 0.72, 0.56, 0.4, 0.26];
+const MAX_FLOATERS = 8;
+const FLOAT_EVERY = 0.34; // seconds between winding floaters (about 3 a second)
 const MAX_PARTICLES = 420;
 const INK = THEME.ink;
 const CREAM = '#fbf3e4';
@@ -27,6 +31,15 @@ const NOSE = '#e9879b';
 const RASP = THEME.accent;
 const TEAL = THEME.accent2;
 const GOLD = THEME.gold;
+
+// The felt diorama around each planet: sky glow, hills, grass and flowers, clouds.
+// Keyed by WORLDS[].id (the sky colors themselves come from worldInfo().sky).
+const LOOKS = {
+  earth: { glow: [150, 130, 230], hills: ['#2a3f4f', '#283b4c'], hillStitch: 'rgba(140,170,190,0.35)', front: ['#3d6a4b', '#355f43'], frontStitch: ['rgba(190,225,170,0.55)', 'rgba(170,210,150,0.4)'], grass: 'rgba(170,215,140,0.55)', flowers: [PINK, '#fff1c4', '#c8b6ff'], cloud: ['#5b4f93', 'rgba(160,150,220,0.35)', 'rgba(230,222,255,0.55)'] },
+  candy: { glow: [255, 140, 200], hills: ['#5c2c63', '#532a5e'], hillStitch: 'rgba(255,190,230,0.35)', front: ['#4f9a83', '#468a75'], frontStitch: ['rgba(215,255,235,0.6)', 'rgba(200,245,225,0.45)'], grass: 'rgba(205,255,230,0.5)', flowers: ['#ff9ec7', '#fff1a8', '#9fe0ff', '#ffffff'], cloud: ['#8c4a8c', 'rgba(255,190,235,0.35)', 'rgba(255,225,245,0.6)'] },
+  moon: { glow: [150, 180, 255], hills: ['#252a48', '#22273f'], hillStitch: 'rgba(170,180,220,0.3)', front: ['#5a5d78', '#4f526b'], frontStitch: ['rgba(215,215,240,0.5)', 'rgba(200,200,230,0.38)'], grass: null, flowers: ['#e8e6f5', '#c8c4e0', '#fff6d0'], cloud: ['#3a4272', 'rgba(150,165,220,0.25)', 'rgba(210,220,255,0.4)'], craters: true },
+  sun: { glow: [255, 170, 90], hills: ['#5a2238', '#4f1f35'], hillStitch: 'rgba(255,170,150,0.32)', front: ['#8a4636', '#7a3c30'], frontStitch: ['rgba(255,205,160,0.55)', 'rgba(255,190,150,0.4)'], grass: 'rgba(255,190,120,0.5)', flowers: ['#ffd84a', '#ff9a6b', '#fff0c0'], cloud: ['#7a3352', 'rgba(255,160,150,0.3)', 'rgba(255,215,200,0.5)'] },
+};
 
 // ---------- small helpers ----------
 function rngOf(seed) {
@@ -466,7 +479,7 @@ export class Scene {
     this.shake = 0;
     this.flash = 0;
     this.rings = [];
-    this.windAcc = 0; this.windTimer = 0; this.wiggle = 0; this.pileBump = 0; this.squish = 0;
+    this.yarnAcc = 0; this.wiggle = 0; this.pileBump = 0; this.squish = 0;
     this.ptr = null; this.ptrT = -9;
     this.ballPop = 1;           // grows back in after a reknit
     this.cats = new Map();      // instance key -> animation state
@@ -479,8 +492,26 @@ export class Scene {
     this.layerDecals = [];
     this.quality = opts.quality ?? 2; // 2 full, 1 lighter, 0 lightest; drops by itself if frames run long
     this.slow = 0; this.slowT = 0;
+    this.floatT = 0;            // winding floaters wait for this (throttle)
+    this.badges = [];           // milestone rosettes over a cat kind
+    this.world = 0; this.wid = 'earth'; this.look = LOOKS.earth; this.sky = THEME.space; this.layersInfo = LAYERS;
     this.resize();
   }
+
+  // ---------- worlds ----------
+  // Each world is a different planet: its layer colors (game.layerInfo), its sky and its felt hills.
+  // Everything cached per layer is cached per world too and rebuilt when the world changes.
+  setWorld(game) {
+    if (!game || game.world === this.world) return;
+    const info = game.worldInfo();
+    this.world = game.world; this.wid = info.id;
+    this.look = LOOKS[info.id] || LOOKS.earth;
+    this.sky = info.sky || THEME.space;
+    this.layersInfo = LAYERS.map((_, i) => game.layerInfo(i));
+    this._bands = null; this.decals = new Map(); this.fuzz = new Map();
+    if (this.w) { this.buildBackground(); this.buildClouds(); }
+  }
+  L(i) { return this.layersInfo[clamp(i | 0, 0, LAYERS.length - 1)]; }
 
   // ---------- sizing ----------
   resize() {
@@ -515,11 +546,12 @@ export class Scene {
     const c = makeCanvas(W * dpr, H * dpr); const x = c.getContext('2d');
     x.setTransform(dpr, 0, 0, dpr, 0, 0);
     const g = x.createLinearGradient(0, 0, 0, H);
-    g.addColorStop(0, THEME.space[2]); g.addColorStop(0.45, THEME.space[0]); g.addColorStop(0.85, THEME.space[1]);
+    const sky = this.sky; const look = this.look; const [gr, gg, gb] = look.glow;
+    g.addColorStop(0, sky[2]); g.addColorStop(0.45, sky[0]); g.addColorStop(0.85, sky[1]);
     x.fillStyle = g; x.fillRect(0, 0, W, H);
     // a soft glow behind where the ball sits
     const gl = x.createRadialGradient(this.cx, this.groundY - this.maxR, 0, this.cx, this.groundY - this.maxR, this.maxR * 2.2);
-    gl.addColorStop(0, 'rgba(150,130,230,0.30)'); gl.addColorStop(1, 'rgba(150,130,230,0)');
+    gl.addColorStop(0, `rgba(${gr},${gg},${gb},0.30)`); gl.addColorStop(1, `rgba(${gr},${gg},${gb},0)`);
     x.fillStyle = gl; x.fillRect(0, 0, W, H);
     const S = this.S;
     const felt = (path, fill, stitch, inset = 5) => {
@@ -533,35 +565,41 @@ export class Scene {
       for (let k = 0; k <= 60; k++) { const xx = x0 - spread + (k / 60) * spread * 2; const t = (xx - x0) / spread; const yy = peakY + inset + (H * 0.42) * t * t; if (k) x.lineTo(xx, yy); else x.moveTo(xx, yy); }
       if (!open) { x.lineTo(x0 + spread, H + 10); x.lineTo(x0 - spread, H + 10); x.closePath(); }
     };
-    felt((i, open) => hill(W * 0.13, this.groundY - H * 0.13, W * 0.42, i, open), '#2a3f4f', 'rgba(140,170,190,0.35)');
-    felt((i, open) => hill(W * 0.9, this.groundY - H * 0.16, W * 0.45, i, open), '#283b4c', 'rgba(140,170,190,0.35)');
+    felt((i, open) => hill(W * 0.13, this.groundY - H * 0.13, W * 0.42, i, open), look.hills[0], look.hillStitch);
+    felt((i, open) => hill(W * 0.9, this.groundY - H * 0.16, W * 0.45, i, open), look.hills[1], look.hillStitch);
     // front hill
     const front = (i, open) => {
       x.beginPath();
       for (let k = 0; k <= 80; k++) { const xx = -10 + (k / 80) * (W + 20); const yy = this.groundAt(xx) - H * 0.035 + i; if (k) x.lineTo(xx, yy); else x.moveTo(xx, yy); }
       if (!open) { x.lineTo(W + 10, H + 10); x.lineTo(-10, H + 10); x.closePath(); }
     };
-    felt(front, '#3d6a4b', 'rgba(190,225,170,0.55)', 6);
+    felt(front, look.front[0], look.frontStitch[0], 6);
     // a darker felt band lower down
     const front2 = (i, open) => {
       x.beginPath();
       for (let k = 0; k <= 80; k++) { const xx = -10 + (k / 80) * (W + 20); const yy = this.groundAt(xx) + H * 0.12 + Math.sin(xx * 0.02) * H * 0.012 + i; if (k) x.lineTo(xx, yy); else x.moveTo(xx, yy); }
       if (!open) { x.lineTo(W + 10, H + 10); x.lineTo(-10, H + 10); x.closePath(); }
     };
-    felt(front2, '#355f43', 'rgba(170,210,150,0.4)', 5);
-    // grass tufts and little cross-stitch flowers
+    felt(front2, look.front[1], look.frontStitch[1], 5);
+    // grass tufts (moon: little stitched craters) and little cross-stitch flowers
     const R = rngOf(42);
     for (let k = 0; k < 26; k++) {
       const xx = R() * W; const yy = this.groundAt(xx) - H * 0.02 + R() * H * 0.25;
       if (yy > H - 6) continue;
       const s = (4 + R() * 4) * S;
-      x.strokeStyle = 'rgba(170,215,140,0.55)'; x.lineWidth = Math.max(1, 1.4 * S); x.lineCap = 'round';
+      if (look.craters) {
+        x.fillStyle = 'rgba(30,30,55,0.35)'; x.beginPath(); x.ellipse(xx, yy, s * 1.3, s * 0.5, 0, 0, TAU); x.fill();
+        x.setLineDash([2.5 * S + 1, 2 * S + 1]); x.strokeStyle = 'rgba(225,225,245,0.45)'; x.lineWidth = Math.max(1, 1.2 * S);
+        x.beginPath(); x.ellipse(xx, yy - s * 0.08, s * 1.3, s * 0.5, 0, Math.PI * 0.05, Math.PI * 0.95); x.stroke(); x.setLineDash([]);
+        continue;
+      }
+      x.strokeStyle = look.grass; x.lineWidth = Math.max(1, 1.4 * S); x.lineCap = 'round';
       x.beginPath(); x.moveTo(xx - s * 0.6, yy - s); x.lineTo(xx, yy); x.lineTo(xx + s * 0.6, yy - s); x.moveTo(xx, yy); x.lineTo(xx, yy - s * 1.1); x.stroke();
     }
     for (let k = 0; k < 18; k++) {
       const xx = R() * W; const yy = this.groundAt(xx) - H * 0.015 + R() * H * 0.26;
       if (yy > H - 6) continue;
-      const s = (2.5 + R() * 2) * S; const col = [PINK, '#fff1c4', '#c8b6ff'][k % 3];
+      const s = (2.5 + R() * 2) * S; const col = look.flowers[k % look.flowers.length];
       x.strokeStyle = col; x.lineWidth = Math.max(1, 1.5 * S);
       x.beginPath(); x.moveTo(xx - s, yy - s); x.lineTo(xx + s, yy + s); x.moveTo(xx + s, yy - s); x.lineTo(xx - s, yy + s); x.stroke();
     }
@@ -586,10 +624,11 @@ export class Scene {
       const n = 4 + Math.floor(R() * 2);
       for (let i = 0; i < n; i++) { const t = i / (n - 1); bumps.push([w * (0.15 + t * 0.7), h * (0.55 - Math.sin(t * Math.PI) * 0.2 + (R() - 0.5) * 0.1), h * (0.28 + Math.sin(t * Math.PI) * 0.2 + R() * 0.06)]); }
       const path = (i) => { x.beginPath(); for (const [bx, by, br] of bumps) { x.moveTo(bx + br - i, by); x.arc(bx, by, Math.max(1, br - i), 0, TAU); } x.moveTo(w * 0.1, h * 0.75 - i); x.rect(w * 0.12 + i, h * 0.55, w * 0.76 - i * 2, h * 0.25 - i); };
-      x.save(); x.shadowColor = 'rgba(10,5,30,0.45)'; x.shadowBlur = 6 * dpr; x.shadowOffsetY = 3 * dpr; path(0); x.fillStyle = '#5b4f93'; x.fill('nonzero'); x.restore();
-      x.save(); path(0); x.clip(); x.fillStyle = 'rgba(160,150,220,0.35)'; x.beginPath(); for (const [bx, by, br] of bumps) { x.moveTo(bx + br, by - br * 0.3); x.arc(bx - br * 0.15, by - br * 0.3, br * 0.8, 0, TAU); } x.fill(); x.restore();
+      const cc = this.look.cloud;
+      x.save(); x.shadowColor = 'rgba(10,5,30,0.45)'; x.shadowBlur = 6 * dpr; x.shadowOffsetY = 3 * dpr; path(0); x.fillStyle = cc[0]; x.fill('nonzero'); x.restore();
+      x.save(); path(0); x.clip(); x.fillStyle = cc[1]; x.beginPath(); for (const [bx, by, br] of bumps) { x.moveTo(bx + br, by - br * 0.3); x.arc(bx - br * 0.15, by - br * 0.3, br * 0.8, 0, TAU); } x.fill(); x.restore();
       // stitches along the outer top edge of each bump
-      x.save(); x.setLineDash([4 * S + 1, 3.5 * S + 1]); x.lineWidth = Math.max(1, 1.3 * S); x.strokeStyle = 'rgba(230,222,255,0.55)'; x.lineCap = 'round';
+      x.save(); x.setLineDash([4 * S + 1, 3.5 * S + 1]); x.lineWidth = Math.max(1, 1.3 * S); x.strokeStyle = cc[2]; x.lineCap = 'round';
       for (const [bx, by, br] of bumps) { x.beginPath(); x.arc(bx, by, Math.max(1, br - 4 * S), Math.PI * 1.05, Math.PI * 1.95); x.stroke(); }
       x.restore();
       x.setTransform(1, 0, 0, 1, 0, 0); x.globalCompositeOperation = 'source-atop'; x.fillStyle = x.createPattern(this.texSoft, 'repeat'); x.fillRect(0, 0, c.width, c.height); x.globalCompositeOperation = 'source-over';
@@ -610,7 +649,7 @@ export class Scene {
   bands(i) {
     if (!this._bands) this._bands = [];
     if (this._bands[i]) return this._bands[i];
-    const R = rngOf(100 + i * 31); const out = [];
+    const R = rngOf(100 + i * 31 + (this.world % 4) * 977); const out = [];
     const nb = 15;
     for (let b = 0; b < nb; b++) {
       const n = randUnit(R); const k = 4 + Math.floor(R() * 3); const sp = 0.07 + R() * 0.015; const off = (R() - 0.5) * 0.5;
@@ -622,9 +661,11 @@ export class Scene {
   }
 
   // Felt decorations stitched onto a layer's surface (continents, waves, stones, lava, sparkles).
+  // Earth has continents with trees and sheep, ocean waves and fish, stones, lava and sparkles; the
+  // other planets have their own outer layers (candy, craters, flames) and share the inner fibers.
   decalSet(i) {
     if (this.decals.has(i)) return this.decals.get(i);
-    const L = LAYERS[i]; const R = rngOf(500 + i * 13); const list = [];
+    const L = this.L(i); const R = rngOf(500 + i * 13 + (this.world % 4) * 7919); const list = [];
     const size = 170;
     const mk = (draw) => { const c = makeCanvas(size, size); const x = c.getContext('2d'); x.translate(size / 2, size / 2); draw(x, rngOf(Math.floor(R() * 1e6))); return c; };
     const stitch = (x, path, col, w = 1.6) => { x.save(); x.setLineDash([5, 4]); x.lineWidth = w; x.strokeStyle = col; x.lineCap = 'round'; path(); x.stroke(); x.restore(); };
@@ -648,7 +689,131 @@ export class Scene {
         list.push({ q, e1, e2, img: canvas, s: scale * (0.85 + R() * 0.3), rank: R(), ...opts });
       }
     };
-    if (L.fiber === 'wool') {
+    const earthy = this.wid === 'earth';
+
+    // ---------- the other planets ----------
+    const decor = `${this.wid}:${i}`;
+    const dot = (x, px, py, rr, col) => { x.fillStyle = col; x.beginPath(); x.arc(px, py, rr, 0, TAU); x.fill(); };
+    const sprinkle = (x, px, py, a, col, len = 9) => { const w = Math.max(4.4, len * 0.32); x.save(); x.translate(px, py); x.rotate(a); x.shadowColor = 'rgba(40,10,40,0.45)'; x.shadowBlur = 2; x.shadowOffsetY = 1.5; x.fillStyle = col; x.beginPath(); x.roundRect(-len / 2, -w / 2, len, w, w / 2); x.fill(); x.restore(); };
+    const SPRINKLES = ['#ff5c8a', '#ffe27a', '#7fd6f0', '#9be08a', '#ffffff', '#c39bff'];
+    const lollipop = (x, tx, ty, s, cols) => {
+      shadowed(x, () => { x.fillStyle = '#fff8ee'; x.fillRect(tx - s * 0.07, ty - s * 0.55, s * 0.14, s * 0.95); });
+      shadowed(x, () => { x.fillStyle = cols[0]; x.beginPath(); x.arc(tx, ty - s * 0.85, s * 0.48, 0, TAU); x.fill(); });
+      x.save(); x.beginPath(); x.arc(tx, ty - s * 0.85, s * 0.48, 0, TAU); x.clip();
+      x.strokeStyle = cols[1]; x.lineWidth = s * 0.15; x.lineCap = 'round'; x.beginPath();
+      for (let k = 0; k <= 40; k++) { const a = k * 0.42; const rr = (k / 40) * s * 0.46; const px = tx + Math.cos(a) * rr; const py = ty - s * 0.85 + Math.sin(a) * rr; if (k) x.lineTo(px, py); else x.moveTo(px, py); }
+      x.stroke(); x.restore();
+      stitch(x, () => { x.beginPath(); x.arc(tx, ty - s * 0.85, s * 0.36, 0, TAU); }, 'rgba(255,255,255,0.75)', 1.2);
+    };
+    const peppermint = () => mk((x) => {
+      shadowed(x, () => { x.fillStyle = '#fffaf4'; x.beginPath(); x.arc(0, 0, 44, 0, TAU); x.fill(); });
+      x.save(); x.beginPath(); x.arc(0, 0, 44, 0, TAU); x.clip(); x.fillStyle = '#ef4f78';
+      for (let k = 0; k < 6; k++) { const a = (k / 6) * TAU; x.beginPath(); x.moveTo(0, 0); x.quadraticCurveTo(Math.cos(a + 0.9) * 30, Math.sin(a + 0.9) * 30, Math.cos(a + 0.35) * 48, Math.sin(a + 0.35) * 48); x.arc(0, 0, 48, a + 0.35, a + 0.75); x.quadraticCurveTo(Math.cos(a + 1.25) * 30, Math.sin(a + 1.25) * 30, 0, 0); x.fill(); }
+      x.restore();
+      stitch(x, () => { x.beginPath(); x.arc(0, 0, 38, 0, TAU); }, 'rgba(200,40,80,0.7)', 1.8);
+    });
+    const sprinkles = () => mk((x, R2) => { for (let j = 0; j < 12; j++) sprinkle(x, (R2() - 0.5) * 130, (R2() - 0.5) * 130, R2() * TAU, SPRINKLES[j % SPRINKLES.length], 20 + R2() * 6); });
+    // a felt crater: a lighter rim, a dented middle (shadowed at the top left, lit at the bottom right)
+    const crater = (x, cx, cy, rr, base) => {
+      shadowed(x, () => { x.fillStyle = lighten(base, 0.1); x.beginPath(); x.ellipse(cx, cy, rr * 1.1, rr, 0, 0, TAU); x.fill(); });
+      x.save(); x.beginPath(); x.ellipse(cx, cy, rr * 0.86, rr * 0.78, 0, 0, TAU); x.clip();
+      x.fillStyle = darken(base, 0.32); x.fillRect(cx - rr, cy - rr, rr * 2, rr * 2);
+      x.fillStyle = darken(base, 0.1); x.beginPath(); x.ellipse(cx + rr * 0.22, cy + rr * 0.24, rr * 0.86, rr * 0.78, 0, 0, TAU); x.fill();
+      x.restore();
+      stitch(x, () => { x.beginPath(); x.ellipse(cx, cy, rr * 0.98, rr * 0.89, 0, 0, TAU); }, rgba(darken(base, 0.45), 0.7), 1.5);
+    };
+    // a swirl of flame tongues round a hot middle (reads the same at any angle on the ball)
+    const flameSwirl = (x, n, R0, outer, inner) => {
+      const tongue = (a, r0, r1, w, twist) => {
+        const p = (ang, rr) => [Math.cos(ang) * rr, Math.sin(ang) * rr];
+        const b1 = p(a - w, r0); const b2 = p(a + w, r0); const tip = p(a + twist, r1);
+        const c1 = p(a - w * 0.6 + twist * 0.3, (r0 + r1) * 0.55); const c2 = p(a + w * 1.4 + twist * 0.6, (r0 + r1) * 0.5);
+        x.beginPath(); x.moveTo(b1[0], b1[1]); x.quadraticCurveTo(c1[0], c1[1], tip[0], tip[1]); x.quadraticCurveTo(c2[0], c2[1], b2[0], b2[1]); x.closePath();
+      };
+      x.save(); x.shadowColor = rgba(inner, 0.9); x.shadowBlur = 12; x.fillStyle = outer;
+      for (let k = 0; k < n; k++) { tongue((k / n) * TAU, R0 * 0.25, R0, 0.42, 0.7); x.fill(); }
+      x.restore();
+      x.fillStyle = inner; for (let k = 0; k < n; k++) { tongue((k / n) * TAU + 0.12, R0 * 0.22, R0 * 0.66, 0.26, 0.5); x.fill(); }
+      x.fillStyle = lighten(inner, 0.4); x.beginPath(); x.arc(0, 0, R0 * 0.3, 0, TAU); x.fill();
+      stitch(x, () => { x.beginPath(); for (let k = 0; k < 30; k++) { const a = k * 0.42; const rr = 1 + k * R0 * 0.0085; if (k) x.lineTo(Math.cos(a) * rr, Math.sin(a) * rr); else x.moveTo(rr, 0); } }, 'rgba(200,80,30,0.7)', 1.6);
+    };
+    if (decor === 'candy:0') {
+      for (let k = 0; k < 6; k++) {
+        const c = mk((x, R2) => {
+          const ph = [R2() * 6, R2() * 6, R2() * 6]; const fill = ['#fff0f6', '#c3f0e0', '#ffe9a8', '#e6d4ff'][k % 4];
+          shadowed(x, () => { blobPath(x, 54, 0.78, 0, ph); x.fillStyle = fill; x.fill(); });
+          stitch(x, () => blobPath(x, 54, 0.78, 6, ph), 'rgba(224,86,122,0.6)', 1.8);
+          const pops = [['#ff5c8a', '#fff8ee'], ['#4fb0a5', '#fff8ee'], ['#ffd34a', '#ff7a9c'], ['#a27bff', '#fff3b0']];
+          const things = 2 + Math.floor(R2() * 2);
+          for (let j = 0; j < things; j++) lollipop(x, (j - (things - 1) / 2) * 34 + (R2() - 0.5) * 10, (R2() - 0.5) * 16 + 24, 24 + R2() * 6, pops[(k + j) % pops.length]);
+          for (let j = 0; j < 6; j++) sprinkle(x, (R2() - 0.5) * 80, (R2() - 0.5) * 50, R2() * TAU, SPRINKLES[j % SPRINKLES.length], 13);
+        });
+        add(c, 0.8, 2);
+      }
+      add(peppermint(), 0.36, 6); add(sprinkles(), 0.5, 10);
+    } else if (decor === 'candy:1') {
+      const wheel = mk(() => {}); const wx = wheel.getContext('2d');
+      stitch(wx, () => { wx.beginPath(); for (let k = 0; k < 70; k++) { const a = k * 0.27; const rr = 3 + k * 0.62; const px = Math.cos(a) * rr; const py = Math.sin(a) * rr; if (k) wx.lineTo(px, py); else wx.moveTo(px, py); } }, '#2a1530', 9);
+      stitch(wx, () => { wx.beginPath(); for (let k = 0; k < 70; k++) { const a = k * 0.27; const rr = 3 + k * 0.62; const px = Math.cos(a) * rr; const py = Math.sin(a) * rr; if (k) wx.lineTo(px, py); else wx.moveTo(px, py); } }, 'rgba(210,170,230,0.7)', 2);
+      dot(wx, 0, 0, 7, '#ff5c8a');
+      const gum = (col) => mk((x, R2) => {
+        shadowed(x, () => { x.fillStyle = col; x.beginPath(); x.ellipse(0, 6, 34, 26, 0, Math.PI, TAU); x.ellipse(0, 6, 34, 9, 0, 0, Math.PI); x.fill(); });
+        x.fillStyle = 'rgba(255,255,255,0.3)'; x.beginPath(); x.ellipse(-10, -8, 10, 6, -0.4, 0, TAU); x.fill();
+        for (let j = 0; j < 14; j++) dot(x, (R2() - 0.5) * 50, -R2() * 22 + 2, 1.6, 'rgba(255,255,255,0.85)');
+        stitch(x, () => { x.beginPath(); x.ellipse(0, 6, 28, 20, 0, Math.PI, TAU); }, 'rgba(255,255,255,0.7)', 1.5);
+      });
+      add(wheel, 0.5, 6);
+      ['#ff5c8a', '#7fd6b9', '#ffd34a', '#9fd0ff'].forEach((col) => add(gum(col), 0.32, 2));
+      add(sprinkles(), 0.5, 5);
+    } else if (decor === 'moon:0' || decor === 'moon:1') {
+      const big = decor === 'moon:1';
+      for (let k = 0; k < 4; k++) {
+        const c = mk((x, R2) => { crater(x, k % 2 ? -8 : 0, k % 2 ? 8 : 0, 50 + R2() * 12, L.colors[0]); if (k % 2) crater(x, 54, -48, 16, L.colors[0]); });
+        add(c, big ? 0.62 : 0.5, big ? 4 : 3);
+      }
+      const small = mk((x, R2) => { for (let j = 0; j < 4; j++) crater(x, (R2() - 0.5) * 100, (R2() - 0.5) * 100, 14 + R2() * 10, L.colors[0]); });
+      add(small, 0.6, big ? 6 : 8);
+      if (!big) {
+        const flag = mk((x) => {
+          shadowed(x, () => { x.strokeStyle = '#e8e4f2'; x.lineWidth = 5; x.lineCap = 'round'; x.beginPath(); x.moveTo(-18, 46); x.lineTo(-18, -46); x.stroke(); });
+          shadowed(x, () => { x.fillStyle = RASP; x.beginPath(); x.moveTo(-16, -44); x.quadraticCurveTo(12, -50, 40, -40); x.lineTo(40, -6); x.quadraticCurveTo(12, -16, -16, -10); x.closePath(); x.fill(); });
+          x.fillStyle = CREAM; x.beginPath(); x.arc(10, -26, 7, 0, TAU); x.fill();
+          x.fillStyle = RASP; x.beginPath(); x.arc(13, -28, 6, 0, TAU); x.fill();
+          stitch(x, () => { x.beginPath(); x.moveTo(-12, -39); x.quadraticCurveTo(12, -44, 35, -36); x.lineTo(35, -10); x.quadraticCurveTo(12, -19, -12, -15); x.closePath(); }, 'rgba(255,235,240,0.8)', 1.3);
+          x.fillStyle = 'rgba(30,30,55,0.35)'; x.beginPath(); x.ellipse(-18, 48, 16, 5, 0, 0, TAU); x.fill();
+        });
+        add(flag, 0.42, 1, { rank: 0.01 });
+        const steps = mk((x) => { for (let j = 0; j < 5; j++) { const px = -50 + j * 25; const py = (j % 2 ? 9 : -9); x.fillStyle = rgba(darken(L.colors[0], 0.3), 0.55); x.beginPath(); x.ellipse(px, py, 8, 5, 0.2, 0, TAU); x.fill(); } });
+        add(steps, 0.5, 2);
+      }
+    } else if (decor === 'moon:2') {
+      const wave = mk((x) => { for (let j = 0; j < 3; j++) { const y0 = -22 + j * 22; const x0 = j % 2 ? -12 : 0; stitch(x, () => { x.beginPath(); for (let k = 0; k < 4; k++) { x.moveTo(x0 - 54 + k * 28, y0); x.arc(x0 - 40 + k * 28, y0, 14, Math.PI, 0, false); } }, 'rgba(225,235,255,0.9)', 4); } });
+      add(wave, 0.55, 12);
+      const spark = mk((x) => { x.save(); x.shadowColor = '#e8f0ff'; x.shadowBlur = 10; x.fillStyle = '#f4f8ff'; x.beginPath(); for (let k = 0; k < 8; k++) { const a = (k / 8) * TAU - Math.PI / 2; const rr = k % 2 ? 8 : 34; x.lineTo(Math.cos(a) * rr, Math.sin(a) * rr); } x.closePath(); x.fill(); x.restore(); });
+      add(spark, 0.24, 5, { twinkle: true });
+    } else if (decor === 'sun:0' || decor === 'sun:1') {
+      const flares = decor === 'sun:1';
+      for (let k = 0; k < 3; k++) {
+        const c = mk((x) => flameSwirl(x, 5 + k, 70, ['#ff5a32', '#f0402a', '#ff7a2c'][k], '#ffd84a'));
+        add(c, 0.55, flares ? 3 : 4, { glow: true });
+      }
+      const spot = mk((x, R2) => {
+        const ph = [R2() * 6, R2() * 6, R2() * 6];
+        shadowed(x, () => { blobPath(x, 42, 0.85, 0, ph); x.fillStyle = darken(L.colors[1], 0.18); x.fill(); });
+        blobPath(x, 42, 0.85, 12, ph); x.fillStyle = darken(L.colors[1], 0.4); x.fill();
+        stitch(x, () => { x.beginPath(); for (let k = 0; k < 46; k++) { const a = k * 0.32; const rr = 2 + k * 0.72; const px = Math.cos(a) * rr; const py = Math.sin(a) * rr * 0.85; if (k) x.lineTo(px, py); else x.moveTo(px, py); } }, 'rgba(255,215,140,0.85)', 2);
+      });
+      add(spot, 0.45, flares ? 4 : 6);
+      if (flares) {
+        const loop = mk((x) => {
+          x.save(); x.shadowColor = '#ffd36b'; x.shadowBlur = 12; x.lineCap = 'round';
+          x.strokeStyle = '#ff8a3c'; x.lineWidth = 12; x.beginPath(); x.arc(0, 30, 50, Math.PI * 1.05, Math.PI * 1.95); x.stroke();
+          x.strokeStyle = '#ffe27a'; x.lineWidth = 5; x.beginPath(); x.arc(0, 30, 50, Math.PI * 1.08, Math.PI * 1.92); x.stroke(); x.restore();
+          stitch(x, () => { x.beginPath(); x.arc(0, 30, 50, Math.PI * 1.1, Math.PI * 1.9); }, 'rgba(255,250,225,0.8)', 1.3);
+        });
+        add(loop, 0.6, 7, { glow: true });
+      }
+    } else if (L.fiber === 'wool' && earthy) {
       for (let k = 0; k < 6; k++) {
         const c = mk((x, R2) => {
           const ph = [R2() * 6, R2() * 6, R2() * 6]; const fill = ['#a9d17c', '#94c46a', '#b8d98a', '#d5c58a'][k % 4];
@@ -664,7 +829,7 @@ export class Scene {
         });
         add(c, 0.8, 2);
       }
-    } else if (L.fiber === 'cotton') {
+    } else if (L.fiber === 'cotton' && earthy) {
       const wave = mk((x) => { for (let j = 0; j < 3; j++) { const y0 = -22 + j * 22; const x0 = j % 2 ? -12 : 0; x.save(); x.shadowColor = 'rgba(10,30,60,0.5)'; x.shadowOffsetY = 2; x.shadowBlur = 2; stitch(x, () => { x.beginPath(); for (let k = 0; k < 4; k++) { x.moveTo(x0 - 54 + k * 28, y0); x.arc(x0 - 40 + k * 28, y0, 14, Math.PI, 0, false); } }, 'rgba(240,250,255,0.95)', 4.5); x.restore(); } });
       const fish = mk((x) => {
         shadowed(x, () => { x.fillStyle = '#f08a4b'; x.beginPath(); x.ellipse(0, 0, 34, 20, 0, 0, TAU); x.moveTo(28, 0); x.lineTo(54, -18); x.lineTo(54, 18); x.closePath(); x.fill(); });
@@ -683,7 +848,7 @@ export class Scene {
     } else if (L.fiber === 'tweed') {
       for (let k = 0; k < 4; k++) {
         const c = mk((x, R2) => {
-          const ph = [R2() * 6, R2() * 6, R2() * 6]; const col = ['#a59a8c', '#7d746a', '#c2b8a9', '#938776'][k];
+          const ph = [R2() * 6, R2() * 6, R2() * 6]; const col = (earthy ? ['#a59a8c', '#7d746a', '#c2b8a9', '#938776'] : [L.colors[2], mix(L.colors[0], L.colors[1], 0.5), lighten(L.colors[0], 0.2), L.colors[1]])[k];
           shadowed(x, () => { blobPath(x, 34, 0.75, 0, ph); x.fillStyle = col; x.fill(); });
           x.fillStyle = 'rgba(255,255,255,0.18)'; x.beginPath(); x.ellipse(-8, -8, 16, 8, -0.3, 0, TAU); x.fill();
           stitch(x, () => blobPath(x, 34, 0.75, 5, ph), 'rgba(250,240,225,0.75)');
@@ -696,13 +861,13 @@ export class Scene {
       for (let k = 0; k < 3; k++) {
         const c = mk((x, R2) => {
           const ph = [R2() * 6, R2() * 6, R2() * 6];
-          x.save(); x.shadowColor = '#ffd36b'; x.shadowBlur = 16; blobPath(x, 40, 0.7, 0, ph); x.fillStyle = '#ffa057'; x.fill(); x.restore();
-          blobPath(x, 40, 0.7, 12, ph); x.fillStyle = '#ffe08a'; x.fill();
+          x.save(); x.shadowColor = earthy ? '#ffd36b' : lighten(L.colors[2], 0.3); x.shadowBlur = 16; blobPath(x, 40, 0.7, 0, ph); x.fillStyle = earthy ? '#ffa057' : L.colors[2]; x.fill(); x.restore();
+          blobPath(x, 40, 0.7, 12, ph); x.fillStyle = earthy ? '#ffe08a' : lighten(L.colors[2], 0.5); x.fill();
           stitch(x, () => blobPath(x, 40, 0.7, 5, ph), 'rgba(255,250,210,0.9)');
         });
         add(c, 0.45, 2, { glow: true });
       }
-      const crack = mk((x, R2) => { x.save(); x.shadowColor = '#ffcf5a'; x.shadowBlur = 10; x.strokeStyle = '#ffd36b'; x.lineWidth = 4; x.lineCap = 'round'; x.beginPath(); let px = -60; let py = 0; x.moveTo(px, py); for (let j = 0; j < 6; j++) { px += 20; py = (R2() - 0.5) * 34; x.lineTo(px, py); } x.stroke(); x.restore(); });
+      const crack = mk((x, R2) => { x.save(); x.shadowColor = earthy ? '#ffcf5a' : lighten(L.colors[2], 0.3); x.shadowBlur = 10; x.strokeStyle = earthy ? '#ffd36b' : lighten(L.colors[2], 0.4); x.lineWidth = 4; x.lineCap = 'round'; x.beginPath(); let px = -60; let py = 0; x.moveTo(px, py); for (let j = 0; j < 6; j++) { px += 20; py = (R2() - 0.5) * 34; x.lineTo(px, py); } x.stroke(); x.restore(); });
       add(crack, 0.6, 6, { glow: true });
     } else {
       const spark = mk((x) => { x.save(); x.shadowColor = '#fff6c8'; x.shadowBlur = 14; x.fillStyle = '#fffbe6'; x.beginPath(); for (let k = 0; k < 8; k++) { const a = (k / 8) * TAU - Math.PI / 2; const rr = k % 2 ? 9 : 44; x.lineTo(Math.cos(a) * rr, Math.sin(a) * rr); } x.closePath(); x.fill(); x.restore(); });
@@ -717,20 +882,22 @@ export class Scene {
   // The fuzzy halo of loose fibres around the ball, rendered once per layer at the biggest size.
   fuzzImg(i) {
     if (this.fuzz.has(i)) return this.fuzz.get(i);
-    const L = LAYERS[i]; const mohair = L.fiber === 'mohair'; const silk = L.fiber === 'silk';
+    const L = this.L(i); const mohair = L.fiber === 'mohair' || this.wid === 'sun'; const silk = L.fiber === 'silk' && this.wid !== 'sun';
+    const [gr, gg, gb] = hexRgb(this.wid === 'sun' ? '#ffb040' : mohair ? (this.wid === 'earth' ? '#ff8c3c' : L.colors[2]) : (this.wid === 'earth' ? '#ffe68c' : L.colors[2]));
     const R0 = this.maxR; const pad = R0 * (mohair ? 0.32 : 0.12); const dpr = this.dpr;
     const size = (R0 + pad) * 2;
     const c = makeCanvas(size * dpr, size * dpr); const x = c.getContext('2d');
     x.setTransform(dpr, 0, 0, dpr, size * dpr / 2, size * dpr / 2);
-    if (mohair) { const g = x.createRadialGradient(0, 0, R0 * 0.9, 0, 0, R0 + pad); g.addColorStop(0, 'rgba(255,140,60,0.55)'); g.addColorStop(1, 'rgba(255,120,50,0)'); x.fillStyle = g; x.beginPath(); x.arc(0, 0, R0 + pad, 0, TAU); x.fill(); }
-    if (silk) { const g = x.createRadialGradient(0, 0, R0 * 0.9, 0, 0, R0 + pad); g.addColorStop(0, 'rgba(255,230,140,0.45)'); g.addColorStop(1, 'rgba(255,230,140,0)'); x.fillStyle = g; x.beginPath(); x.arc(0, 0, R0 + pad, 0, TAU); x.fill(); }
+    if (mohair) { const g = x.createRadialGradient(0, 0, R0 * 0.9, 0, 0, R0 + pad); g.addColorStop(0, `rgba(${gr},${gg},${gb},0.55)`); g.addColorStop(1, `rgba(${gr},${gg},${gb},0)`); x.fillStyle = g; x.beginPath(); x.arc(0, 0, R0 + pad, 0, TAU); x.fill(); }
+    if (silk) { const g = x.createRadialGradient(0, 0, R0 * 0.9, 0, 0, R0 + pad); g.addColorStop(0, `rgba(${gr},${gg},${gb},0.45)`); g.addColorStop(1, `rgba(${gr},${gg},${gb},0)`); x.fillStyle = g; x.beginPath(); x.arc(0, 0, R0 + pad, 0, TAU); x.fill(); }
     const R = rngOf(900 + i); const n = mohair ? 1300 : silk ? 160 : 520; x.lineCap = 'round';
     for (let k = 0; k < n; k++) {
       const a = R() * TAU; const r0 = R0 * (0.93 + R() * 0.06); const len = (mohair ? 8 + R() * 26 : 3 + R() * 8) * this.S;
       const da = (R() - 0.5) * 1.4; const bend = (R() - 0.5) * 0.8;
       const sx = Math.cos(a) * r0; const sy = Math.sin(a) * r0;
       const ex = sx + Math.cos(a + da) * len; const ey = sy + Math.sin(a + da) * len;
-      x.strokeStyle = rgba(L.colors[R() < 0.5 ? 2 : 0], mohair ? 0.35 + R() * 0.4 : 0.35 + R() * 0.35);
+      const fc = this.wid === 'sun' ? ['#ffd84a', '#ff8a3c', L.colors[2]][Math.floor(R() * 3)] : L.colors[R() < 0.5 ? 2 : 0];
+      x.strokeStyle = rgba(fc, mohair ? 0.35 + R() * 0.4 : 0.35 + R() * 0.35);
       x.lineWidth = (mohair ? 0.7 + R() * 0.9 : 0.6 + R() * 0.7) * Math.max(0.8, this.S);
       x.beginPath(); x.moveTo(sx, sy); x.quadraticCurveTo(sx + Math.cos(a + da + bend) * len * 0.6, sy + Math.sin(a + da + bend) * len * 0.6, ex, ey); x.stroke();
     }
@@ -746,34 +913,55 @@ export class Scene {
 
   knotScreen(game) {
     if (!game || !game.knot || game.done) return null;
-    const { x, y, r } = this.ball(); const k = game.knot;
-    const kr = Math.max(17, r * 0.2);
-    return { x: x + k.u * r * 0.8, y: y + k.v * r * 0.8, r: kr };
+    const k = game.knot; const r = this.br ?? this.maxR; const x = this.bx ?? this.cx; const y = this.by ?? this.groundY - this.maxR;
+    return { x: x + k.u * r * 0.8, y: y + k.v * r * 0.8, r: Math.max(17, r * 0.2) };
   }
+  // Also called on every pointer move while winding (winding across a knot unties it): generous and cheap.
   knotAt(x, y, game) {
-    const k = this.knotScreen(game);
-    if (!k) return null;
-    return Math.hypot(x - k.x, y - k.y) <= Math.max(28, k.r * 1.35) ? game.knot.id : null;
+    const k = game && game.knot; if (!k || game.done) return null;
+    const r = this.br ?? this.maxR; const kx = (this.bx ?? this.cx) + k.u * r * 0.8; const ky = (this.by ?? this.groundY - this.maxR) + k.v * r * 0.8;
+    const hit = Math.max(34, Math.max(17, r * 0.2) * 1.5); const dx = x - kx; const dy = y - ky;
+    return dx * dx + dy * dy <= hit * hit ? k.id : null;
   }
 
   // ---------- events ----------
   handle(events, game) {
     if (!events || !events.length) return;
+    this.setWorld(game);
     const b = this.ball();
     for (const e of events) {
       switch (e.type) {
-        case 'wind': this.windAcc += e.meters || 0; this.wiggle = Math.min(1.4, this.wiggle + 0.25); this.pileBump = Math.min(1, this.pileBump + 0.15); break;
+        case 'wind': this.yarnAcc = (this.yarnAcc || 0) + (e.yarn || 0); this.wiggle = Math.min(1.4, this.wiggle + 0.25); this.pileBump = Math.min(1, this.pileBump + 0.15); break;
         case 'tap': {
-          this.windAcc = Math.max(0, this.windAcc - (e.meters || 0));
-          const p = this.floatAt();
-          this.floater(`+${fmtMeters(e.meters || 0)}`, p.x, p.y, 15, CREAM);
+          // the tug's own wind event (just before) already added its Yarn: show it now if the throttle allows
+          if (this.floatT <= 0) this.flushYarn(game);
+          const p = this.floatSpot();
           this.squish = 1; this.wiggle = Math.min(1.4, this.wiggle + 0.5); this.pileBump = 1;
-          this.burst(p.x, p.y, 5, 'fluff', LAYERS[game ? Math.min(game.layer, 4) : 0].colors, 90);
+          this.burst(p.x, p.y, 5, 'fluff', this.L(game ? game.layer : 0).colors, 90);
           break;
         }
         case 'buyCat': {
           const st = this.cats.get(`${e.id}#0`); if (st) st.hop = 1;
           for (let i = 1; i < 3; i++) { const s2 = this.cats.get(`${e.id}#${i}`); if (s2) s2.hop = 1 - i * 0.15; }
+          break;
+        }
+        case 'milestone': {
+          // a cat kind doubled its pull: everyone of that kind jumps, the first wears a stitched x2 rosette
+          for (const st of this.cats.values()) if (st.kind === e.id) { st.jump = 1; st.jumpWait = st.i * 0.12; }
+          this.badges = this.badges.filter((bd) => bd.kind !== e.id);
+          this.badges.push({ kind: e.id, text: `x${fmt(e.x || 2)}`, t: 0, max: 2.6 });
+          const st = this.cats.get(`${e.id}#0`);
+          if (st) this.burst(st.x, st.y - st.h * 0.9, 14, 'spark', [GOLD, CREAM, PINK], 170);
+          break;
+        }
+        case 'heirloom': {
+          // a soft golden sparkle around the ball
+          this.rings.push({ x: b.x, y: b.y, r0: b.r * 0.9, r1: b.r * 1.5, t: 0, max: 1.1, col: GOLD, w: 10 });
+          this.rings.push({ x: b.x, y: b.y, r0: b.r * 1.05, r1: b.r * 1.3, t: -0.25, max: 1, col: '#fff3b0', w: 6 });
+          for (let i = 0; i < 34; i++) {
+            const a = (i / 28) * TAU; const rr = b.r * (1.05 + Math.random() * 0.12); const sp = 30 + Math.random() * 30;
+            this.part({ type: 'spark', x: b.x + Math.cos(a) * rr, y: b.y + Math.sin(a) * rr, vx: -Math.sin(a) * sp + Math.cos(a) * 12, vy: Math.cos(a) * sp + Math.sin(a) * 12 - 12, life: 1 + Math.random() * 0.8, size: (3.5 + Math.random() * 4) * Math.max(0.8, this.S), col: i % 3 ? GOLD : '#fff3b0', rot: 0, vr: 2, g: -18 });
+          }
           break;
         }
         case 'project': {
@@ -789,12 +977,12 @@ export class Scene {
           for (let i = 0; i < 18; i++) { const a = i * 0.7; const sp = 60 + i * 14; this.part({ type: 'curl', x: k.x, y: k.y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: 0.9, size: 6 + i * 0.4, col: i % 3 ? col : CREAM, rot: a, vr: 6, g: 60 }); }
           this.burst(k.x, k.y, 16, 'spark', [GOLD, CREAM, col], 240);
           this.rings.push({ x: k.x, y: k.y, r0: k.r, r1: k.r * 4, t: 0, max: 0.5, col });
-          if (e.kind === 'frenzy') this.floater(`Frenzy! x${fmt(e.mult || RULES.frenzyMult)}`, k.x, k.y - 20, 28, GOLD, 1.8);
-          else this.floater(`+${fmt(e.yarn || 0)} Yarn`, k.x, k.y - 20, 30, GOLD, 1.8);
+          if (e.kind === 'frenzy') this.floater(`Frenzy! x${fmt(e.mult || RULES.frenzyMult)}`, k.x, k.y - 20, 26, GOLD, { life: 1.7, big: true });
+          else this.floater(`+${fmt(e.yarn || 0)} Yarn`, k.x, k.y - 20, 28, GOLD, { life: 1.7, big: true });
           break;
         }
         case 'layer': {
-          const old = LAYERS[Math.max(0, (e.index || 1) - 1)].colors; const nw = LAYERS[Math.min(4, e.index || 0)].colors;
+          const old = this.L((e.index || 1) - 1).colors; const nw = this.L(e.index || 0).colors;
           this.shake = 1; this.flash = 1; this.squish = 1;
           this.rings.push({ x: b.x, y: b.y, r0: b.r, r1: b.r * 2.1, t: 0, max: 0.8, col: nw[2], w: 12 });
           this.rings.push({ x: b.x, y: b.y, r0: b.r * 0.8, r1: b.r * 1.6, t: -0.12, max: 0.7, col: CREAM, w: 6 });
@@ -804,25 +992,58 @@ export class Scene {
         }
         case 'worldDone': {
           this.shake = 1.2; this.flash = 1; this.confetti = 6;
-          for (let i = 0; i < 60; i++) { const a = Math.random() * TAU; const sp = 140 + Math.random() * 300; this.part({ type: 'curl', x: b.x, y: b.y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 100, life: 1.4, size: 6 + Math.random() * 8, col: LAYERS[i % 5].colors[i % 3], rot: a, vr: 8, g: 260 }); }
-          this.rings.push({ x: b.x, y: b.y, r0: 10, r1: this.maxR * 2.2, t: 0, max: 1, col: GOLD, w: 14 });
+          for (let i = 0; i < 60; i++) { const a = Math.random() * TAU; const sp = 140 + Math.random() * 300; this.part({ type: 'curl', x: b.x, y: b.y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 100, life: 1.4, size: 6 + Math.random() * 8, col: this.L(i % 5).colors[i % 3], rot: a, vr: 8, g: 260 }); }
+          this.rings.push({ x: b.x, y: b.y, r0: 10, r1: this.maxR * 2.2, t: 0, max: 1, col: this.L(4).colors[0], w: 14 });
           break;
         }
-        case 'reknit': this.ballPop = 0; this.confetti = 0; this.burst(this.cx, this.groundY - this.maxR, 24, 'spark', [CREAM, GOLD, PINK], 260); break;
+        case 'reknit': {
+          // the new planet pops in, in its own colors (setWorld above already switched the sky)
+          this.ballPop = 0; this.confetti = 0; this.yarnAcc = 0; this.floaters = []; this.badges = [];
+          const c0 = this.L(0).colors;
+          this.burst(this.cx, this.groundY - this.maxR, 24, 'spark', [c0[2], c0[0], GOLD, CREAM], 260);
+          this.rings.push({ x: this.cx, y: this.groundY - 0.9 * this.maxR, r0: this.maxR * 0.3, r1: this.maxR * 1.5, t: 0.1, max: 0.9, col: c0[2], w: 10 });
+          break;
+        }
         case 'frenzyEnd': break;
         default: break;
       }
     }
   }
 
-  floatAt() {
-    if (this.ptr && this.t - this.ptrT < 0.6) return { x: this.ptr.x + (Math.random() - 0.5) * 20, y: this.ptr.y - 14 };
-    const b = this.ball(); const a = -Math.PI / 2 + (Math.random() - 0.5) * 1.8;
-    return { x: b.x + Math.cos(a) * b.r * 0.95, y: b.y + Math.sin(a) * b.r * 0.95 - 6 };
+  // Where a winding floater starts and which way it drifts: from the pointer when it is off the
+  // ball's face, otherwise from the rim (above the ball), always outward, so the ball stays visible.
+  floatSpot() {
+    const b = this.ball(); const S = Math.max(0.8, this.S);
+    let a = -Math.PI / 2 + (Math.random() - 0.5) * 1.9;
+    if (this.ptr && this.t - this.ptrT < 0.6) {
+      const dx = this.ptr.x - b.x; const dy = this.ptr.y - b.y; const d = Math.hypot(dx, dy);
+      a = Math.atan2(dy, dx);
+      if (d > b.r * 1.08 && dy < b.r * 0.3) return { x: this.ptr.x, y: this.ptr.y - 10 * S, a };
+    }
+    if (Math.sin(a) > -0.15) a = -Math.PI / 2 + Math.sign(Math.cos(a) || 1) * (0.9 + Math.random() * 0.5); // keep to the upper rim
+    const rr = b.r + 16 * S;
+    return { x: b.x + Math.cos(a) * rr, y: b.y + Math.sin(a) * rr, a };
   }
-  floater(text, x, y, size, col, life = 1.2) {
-    if (this.floaters.length > 40) this.floaters.shift();
-    this.floaters.push({ text, x, y, size: size * Math.max(0.75, Math.min(1.25, this.S)), col, life, max: life, vx: (Math.random() - 0.5) * 16 });
+  flushYarn(game) {
+    const y = this.yarnAcc || 0; this.yarnAcc = 0;
+    if (!(y > 0)) return;
+    const p = this.floatSpot();
+    const frenzy = game && game.frenzy > 0;
+    this.floater(`+${fmt(y)}`, p.x, p.y, frenzy ? 16 : 14, frenzy ? GOLD : CREAM, { glyph: this.L(game ? game.layer : 0).colors, a: p.a, life: 0.85 });
+    this.floatT = FLOAT_EVERY;
+  }
+  // opts: life, big (knot rewards: never pushed out by the cap), glyph (a yarn-ball after the number), a (drift angle)
+  floater(text, x, y, size, col, opts = {}) {
+    if (typeof opts === 'number') opts = { life: opts };
+    const life = opts.life ?? 1.2;
+    while (this.floaters.length >= MAX_FLOATERS) {
+      const k = this.floaters.findIndex((f) => !f.big);
+      this.floaters.splice(k < 0 ? 0 : k, 1);
+    }
+    const a = opts.a ?? -Math.PI / 2;
+    let dx = Math.cos(a); let dy = Math.sin(a) - 0.9; const l = Math.hypot(dx, dy) || 1; dx /= l; dy /= l;
+    const sp = (opts.big ? 46 : 58) * Math.max(0.8, this.S);
+    this.floaters.push({ text, x, y, size: size * Math.max(0.8, Math.min(1.2, this.S)), col, life, max: life, vx: opts.big ? (Math.random() - 0.5) * 16 : dx * sp, vy: opts.big ? -sp : dy * sp, big: !!opts.big, glyph: opts.glyph || null });
   }
   part(p) { if (this.parts.length >= MAX_PARTICLES) this.parts.shift(); p.max = p.life; this.parts.push(p); }
   burst(x, y, n, type, cols, speed) {
@@ -852,9 +1073,12 @@ export class Scene {
     const effR = game.done ? this.maxR * 0.78 : this.maxR * f;
     const unit = 96 * S;
     const clear = Math.max(44 * S, this.pileR * 1.05) + 10 * S;
+    // a big ball lets the back row tuck in against its lower sides; a small one keeps the cats
+    // clear of its face (the core must stay easy to see and to grab)
+    const roomy = smooth(0.35, 0.75, f);
     const rows = [
-      { off: -H * 0.008, sc: 0.84, gap: effR * 0.74 + 8 * S, items: [] },
-      { off: H * 0.085, sc: 0.95, gap: clear * 0.85, items: [] },
+      { off: -H * 0.008, sc: 0.84, gap: effR * lerp(1.12, 0.74, roomy) + lerp(18, 8, roomy) * S, items: [] },
+      { off: H * 0.085, sc: 0.95, gap: Math.max(clear * 0.85, effR * lerp(1.2, 0.5, roomy) + lerp(10, 0, roomy) * S), items: [] },
       { off: H * 0.172, sc: 1.05, gap: clear, items: [] },
     ];
     if (this.opts.cover) { rows[1].off = H * 0.07; rows[2].off = H * 0.135; }
@@ -924,6 +1148,7 @@ export class Scene {
     if (cw && ch && (Math.round(cw) !== this.w || Math.round(ch) !== this.h || Math.min(3, window.devicePixelRatio || 1) !== this.dpr)) this.resize();
     for (const cl of this.clouds) { cl.x += cl.v * dt; if (cl.x > this.w + 20) cl.x = -cl.w - 20; }
     if (!game) return;
+    this.setWorld(game);
     const frenzy = game.frenzy > 0;
     // spin: cats turn the ball slowly, winding turns it fast
     const catSpin = game.done ? 0 : Math.min(1.4, 0.12 + 0.09 * Math.log10(1 + game.rate())) * (frenzy ? 2.2 : 1);
@@ -941,18 +1166,18 @@ export class Scene {
     if (game.done) this.confetti = Math.max(this.confetti, 0.5);
     this.sync(game, dt);
     // winding floaters, at most four a second
-    this.windTimer -= dt;
-    if (this.windAcc > 0 && this.windTimer <= 0) {
-      const p = this.floatAt();
-      this.floater(`+${fmtMeters(this.windAcc)}`, p.x, p.y, 17, CREAM);
-      this.windAcc = 0; this.windTimer = 0.25;
-    }
+    // winding floaters: Yarn earned, about three a second at most
+    this.floatT -= dt;
+    if (this.yarnAcc > 0 && this.floatT <= 0) this.flushYarn(game);
+    for (const bd of this.badges) bd.t += dt;
+    this.badges = this.badges.filter((bd) => bd.t < bd.max);
     // cats animate (faster in a frenzy)
     const speed = frenzy ? 3 : 1;
     for (const st of this.cats.values()) {
       st.ph += dt * speed;
       st.pop = Math.min(1, st.pop + dt * 1.6);
       st.hop = Math.max(0, st.hop - dt * 2.4);
+      if (st.jumpWait > 0) st.jumpWait -= dt; else if (st.jump) st.jump = Math.max(0, st.jump - dt * 0.95);
       st.swipeNext -= dt * speed;
       if (st.swipe >= 0) { st.swipe += dt * speed * 2.2; if (st.swipe >= 1) st.swipe = -1; }
       else if (st.swipeNext <= 0 && !game.done) { st.swipe = 0; st.swipeNext = (st.row === 0 ? 1.5 : 3) + Math.random() * 4; }
@@ -968,14 +1193,18 @@ export class Scene {
       if (p.type === 'conf') p.x += Math.sin(this.t * 3 + p.rot) * 20 * dt;
     }
     this.parts = this.parts.filter((p) => p.life > 0);
-    for (const f of this.floaters) { f.life -= dt; f.y -= dt * 46 * Math.max(0.8, this.S); f.x += f.vx * dt; }
+    for (const f of this.floaters) { f.life -= dt; f.x += f.vx * dt; f.y += f.vy * dt; const k = 1 - dt * 1.6; f.vx *= k; f.vy *= k; }
     this.floaters = this.floaters.filter((f) => f.life > 0);
     for (const r of this.rings) r.t += dt;
     this.rings = this.rings.filter((r) => r.t < r.max);
     // frenzy sparkles and world-done confetti
-    if (frenzy && Math.random() < dt * 14) {
-      const b = this.ball(); const a = Math.random() * TAU;
-      this.part({ type: 'spark', x: b.x + Math.cos(a) * b.r * 1.12, y: b.y + Math.sin(a) * b.r * 1.12, vx: Math.cos(a) * 20, vy: Math.sin(a) * 20 - 20, life: 0.8, size: (4 + Math.random() * 4) * this.S, col: Math.random() < 0.5 ? GOLD : '#ffe9a8', rot: 0, vr: 2, g: 0 });
+    if (frenzy) {
+      // more sparkles the harder you wind: winding is worth the most now
+      const m = clamp(game.momentum || 0, 0, 1); const n = dt * (14 + 46 * m);
+      for (let i = 0; i < 4 && (i < Math.floor(n) || Math.random() < n - i); i++) {
+        const b = this.ball(); const a = Math.random() * TAU; const rr = b.r + (15 + (Math.random() - 0.3) * 10) * this.S; const sp = 20 + 70 * m;
+        this.part({ type: 'spark', x: b.x + Math.cos(a) * rr, y: b.y + Math.sin(a) * rr, vx: Math.cos(a) * sp - Math.sin(a) * sp * 0.6, vy: Math.sin(a) * sp + Math.cos(a) * sp * 0.6 - 20, life: 0.7, size: (3.5 + Math.random() * 4) * Math.max(0.8, this.S), col: Math.random() < 0.5 ? GOLD : i % 2 ? '#ffe9a8' : PINK, rot: 0, vr: 2, g: 0 });
+      }
     }
     if (this.confetti > 0) {
       this.confetti = Math.max(0, this.confetti - dt * (game.done ? 0 : 1));
@@ -992,6 +1221,7 @@ export class Scene {
   draw(game) {
     const c = this.ctx; const dpr = this.dpr;
     if (!game) return;
+    this.setWorld(game);
     if (this.bx === undefined) this.sync(game, 0);
     c.setTransform(dpr, 0, 0, dpr, 0, 0);
     const sx = this.shake > 0 ? (Math.random() - 0.5) * 14 * this.shake * this.S : 0;
@@ -1018,9 +1248,11 @@ export class Scene {
       this.drawCat(c, st, game);
     }
     if (!pileDrawn && !game.done) this.drawPile(c, game);
-    if (game.knot && !game.done) this.drawKnot(c, game);
     this.drawParticles(c);
     this.drawFloaters(c);
+    this.drawBadges(c, game);
+    // the knot goes on top of everything on the stage (numbers, cats, sparkles), so it is never hidden
+    if (game.knot && !game.done) this.drawKnot(c, game);
   }
 
   rotation() { return axisMatrix(this.axis, this.theta); }
@@ -1044,28 +1276,38 @@ export class Scene {
   }
 
   drawBallBack(c, game) {
-    const { bx, by, br } = this; const L = LAYERS[Math.min(game.layer, 4)];
+    const { bx, by, br } = this; const L = this.L(game.layer);
     // ground shadow
     c.fillStyle = 'rgba(12,8,30,0.38)';
     c.beginPath(); c.ellipse(bx + br * 0.08, this.groundY + br * 0.05, br * 0.95, Math.max(4, br * 0.14), 0, 0, TAU); c.fill();
     // frenzy glow
     if (game.frenzy > 0) {
-      const pulse = 0.75 + 0.25 * Math.sin(this.t * 8);
-      const g = c.createRadialGradient(bx, by, br * 0.8, bx, by, br * 1.7);
-      g.addColorStop(0, `rgba(255,200,90,${0.55 * pulse})`); g.addColorStop(1, 'rgba(255,170,60,0)');
-      c.fillStyle = g; c.beginPath(); c.arc(bx, by, br * 1.7, 0, TAU); c.fill();
+      // the harder you wind, the brighter and faster it throbs
+      const m = clamp(game.momentum || 0, 0, 1);
+      const pulse = 0.7 + 0.3 * Math.sin(this.t * (8 + 8 * m));
+      const R1 = br * (1.75 + 0.35 * m) + 20 * this.S;
+      const g = c.createRadialGradient(bx, by, br * 0.8, bx, by, R1);
+      g.addColorStop(0, `rgba(255,205,95,${(0.6 + 0.3 * m) * pulse})`); g.addColorStop(0.5, `rgba(255,140,110,${(0.25 + 0.1 * m) * pulse})`); g.addColorStop(1, 'rgba(255,170,60,0)');
+      c.fillStyle = g; c.beginPath(); c.arc(bx, by, R1, 0, TAU); c.fill();
+    }
+    // the Sun shines, the Moon glows softly
+    if (this.wid === 'sun' || this.wid === 'moon') {
+      const sun = this.wid === 'sun'; const R1 = br * (sun ? 1.9 : 1.45);
+      const g = c.createRadialGradient(bx, by, br * 0.85, bx, by, R1);
+      g.addColorStop(0, sun ? `rgba(255,190,80,${0.42 + 0.06 * Math.sin(this.t * 1.7)})` : 'rgba(200,215,255,0.22)'); g.addColorStop(1, sun ? 'rgba(255,120,60,0)' : 'rgba(200,215,255,0)');
+      c.fillStyle = g; c.beginPath(); c.arc(bx, by, R1, 0, TAU); c.fill();
     }
     // fuzz halo, turning with the ball
     const fz = this.fuzzImg(Math.min(game.layer, 4)); const sc = br / this.maxR;
     c.save(); c.translate(bx, by); c.rotate(this.theta * 0.9); c.scale(sc, sc);
-    if (L.fiber === 'mohair') c.globalAlpha = 0.85 + 0.15 * Math.sin(this.t * 2);
+    if (L.fiber === 'mohair' || this.wid === 'sun') c.globalAlpha = 0.85 + 0.15 * Math.sin(this.t * 2);
     c.drawImage(fz.img, -fz.size / 2, -fz.size / 2, fz.size, fz.size);
     c.restore(); c.globalAlpha = 1;
   }
 
   drawBall(c, game, Rm) {
     const { bx: cx, by: cy, br: r } = this;
-    const li = Math.min(game.layer, 4); const L = LAYERS[li]; const nextL = LAYERS[Math.min(li + 1, 4)];
+    const li = Math.min(game.layer, 4); const L = this.L(li); const nextL = this.L(li + 1);
     const p = clamp(game.layerProgress(), 0, 1);
     const [main, dark, light] = L.colors;
     const peek = smooth(0.25, 0.85, p);
@@ -1142,7 +1384,8 @@ export class Scene {
     }
     if (L.fiber === 'mohair') {
       const gl = c.createRadialGradient(cx, cy, r * 0.5, cx, cy, r);
-      gl.addColorStop(0, 'rgba(255,200,90,0)'); gl.addColorStop(1, `rgba(255,170,70,${0.3 + 0.1 * Math.sin(this.t * 3)})`);
+      const [mr, mg, mb] = hexRgb(this.wid === 'earth' ? '#ffaa46' : L.colors[2]);
+      gl.addColorStop(0, `rgba(${mr},${mg},${mb},0)`); gl.addColorStop(1, `rgba(${mr},${mg},${mb},${0.3 + 0.1 * Math.sin(this.t * 3)})`);
       c.fillStyle = gl; c.fillRect(cx - r, cy - r, r * 2, r * 2);
     }
     if (this.flash > 0) { c.fillStyle = `rgba(255,252,240,${0.75 * this.flash * this.flash})`; c.fillRect(cx - r, cy - r, r * 2, r * 2); }
@@ -1153,14 +1396,38 @@ export class Scene {
   drawRing(c, game) {
     const { bx, by, br } = this; const S = this.S;
     const rr = br + 15 * S; const m = clamp(game.momentum || 0, 0, 1);
+    const fz = game.frenzy > 0; const t = this.t;
     c.save(); c.lineCap = 'round';
-    c.setLineDash([5 * S, 7 * S]); c.lineDashOffset = -this.t * 8; c.strokeStyle = 'rgba(244,233,216,0.22)'; c.lineWidth = 2.5 * S;
-    c.beginPath(); c.arc(bx, by, rr, 0, TAU); c.stroke();
+    if (fz) {
+      // frenzy: a glowing golden track with stars racing round it (faster with momentum): wind now!
+      const pulse = 0.5 + 0.5 * Math.sin(t * (9 + 9 * m));
+      c.shadowColor = GOLD; c.shadowBlur = (8 + 8 * pulse) * this.dpr;
+      c.setLineDash([6 * S, 6 * S]); c.lineDashOffset = -t * (30 + 90 * m); c.strokeStyle = rgba(GOLD, 0.55 + 0.25 * pulse); c.lineWidth = 3.5 * S;
+      c.beginPath(); c.arc(bx, by, rr, 0, TAU); c.stroke();
+      c.shadowBlur = 0;
+      c.setLineDash([2 * S, 9 * S]); c.lineDashOffset = t * (20 + 50 * m); c.strokeStyle = 'rgba(255,243,176,0.55)'; c.lineWidth = 2.5 * S;
+      c.beginPath(); c.arc(bx, by, rr + 9 * S, 0, TAU); c.stroke();
+      c.setLineDash([]);
+      // three strands of bright yarn chase round the ball, faster the harder you wind
+      const sp = 1.2 + 6 * m; const ro = rr + 9 * S;
+      [RASP, TEAL, GOLD].forEach((col, i) => {
+        const a = t * sp * (1 + i * 0.12) + (i * TAU) / 3;
+        c.strokeStyle = 'rgba(20,8,30,0.4)'; c.lineWidth = 6 * S; c.beginPath(); c.arc(bx + S, by + 1.5 * S, ro, a, a + 0.7 + 0.5 * m); c.stroke();
+        c.strokeStyle = col; c.lineWidth = 4.5 * S; c.beginPath(); c.arc(bx, by, ro, a, a + 0.7 + 0.5 * m); c.stroke();
+        c.setLineDash([2 * S, 3 * S]); c.strokeStyle = rgba(lighten(col, 0.6), 0.7); c.lineWidth = 1.4 * S; c.beginPath(); c.arc(bx, by, ro, a, a + 0.7 + 0.5 * m); c.stroke(); c.setLineDash([]);
+        this.star4(c, bx + Math.cos(a + 0.7 + 0.5 * m) * ro, by + Math.sin(a + 0.7 + 0.5 * m) * ro, (6 + 3 * pulse) * S, '#fff3b0');
+      });
+      const n = 8;
+      for (let i = 0; i < n; i++) { const a = -t * (0.8 + 2 * m) + (i * TAU) / n; this.star4(c, bx + Math.cos(a) * (rr + 22 * S), by + Math.sin(a) * (rr + 22 * S), (3 + 2 * Math.sin(t * 9 + i)) * S, i % 2 ? '#fff3b0' : GOLD); }
+    } else {
+      c.setLineDash([5 * S, 7 * S]); c.lineDashOffset = -t * 8; c.strokeStyle = 'rgba(244,233,216,0.22)'; c.lineWidth = 2.5 * S;
+      c.beginPath(); c.arc(bx, by, rr, 0, TAU); c.stroke();
+    }
     if (m > 0.005) {
-      const col = mix(RASP, GOLD, m); const a0 = -Math.PI / 2; const a1 = a0 + m * TAU;
-      c.setLineDash([]); c.strokeStyle = 'rgba(20,8,30,0.45)'; c.lineWidth = 7 * S; c.beginPath(); c.arc(bx, by, rr, a0, a1); c.stroke();
-      if (m > 0.95) { c.shadowColor = GOLD; c.shadowBlur = (10 + 6 * Math.sin(this.t * 10)) * this.dpr; }
-      c.setLineDash([8 * S, 5 * S]); c.lineDashOffset = -this.t * 40; c.strokeStyle = col; c.lineWidth = 4.5 * S;
+      const col = fz ? mix(GOLD, '#fff6c8', 0.5 + 0.5 * Math.sin(t * 14)) : mix(RASP, GOLD, m); const a0 = -Math.PI / 2; const a1 = a0 + m * TAU;
+      c.setLineDash([]); c.strokeStyle = 'rgba(20,8,30,0.45)'; c.lineWidth = (fz ? 9 : 7) * S; c.beginPath(); c.arc(bx, by, rr, a0, a1); c.stroke();
+      if (m > 0.95 || fz) { c.shadowColor = GOLD; c.shadowBlur = (10 + 6 * Math.sin(t * 10)) * this.dpr * (fz ? 1.6 : 1); }
+      c.setLineDash([8 * S, 5 * S]); c.lineDashOffset = -t * (fz ? 90 : 40); c.strokeStyle = col; c.lineWidth = (fz ? 6 : 4.5) * S;
       c.beginPath(); c.arc(bx, by, rr, a0, a1); c.stroke();
       c.shadowBlur = 0; c.setLineDash([]);
       // a little needle at the tip
@@ -1190,7 +1457,7 @@ export class Scene {
 
   drawStrand(c, game) {
     if (this.br < 2) return;
-    const pts = this.strandPoints(game); const col = LAYERS[Math.min(game.layer, 4)].colors; const w = Math.max(3, 6.5 * this.S);
+    const pts = this.strandPoints(game); const col = this.L(game.layer).colors; const w = Math.max(3, 6.5 * this.S);
     const path = (ox = 0, oy = 0) => { c.beginPath(); pts.forEach(([x, y], i) => (i ? c.lineTo(x + ox, y + oy) : c.moveTo(x + ox, y + oy))); };
     c.save(); c.lineCap = 'round'; c.lineJoin = 'round';
     path(1, 2); c.strokeStyle = 'rgba(15,8,30,0.35)'; c.lineWidth = w + 1; c.stroke();
@@ -1219,17 +1486,17 @@ export class Scene {
     c.restore();
   }
 
-  heap(c, x, base, R, layers, seed, bump = 0) {
+  heap(c, x, base, R, palettes, seed, bump = 0) {
     // a dome of little yarn balls and loops, back to front
     const rnd = rngOf(seed); const items = [];
     const n = Math.round(clamp(R / (4.5 * this.S), 3, 46));
     for (let k = 0; k < n; k++) {
       const a = Math.PI + rnd() * Math.PI; const d = Math.sqrt(rnd());
-      const big = R > 60 * this.S; items.push({ x: x + Math.cos(a) * R * 0.95 * d, y: base + Math.sin(a) * R * 0.75 * d, r: R * (big ? 0.15 + rnd() * 0.12 : 0.24 + rnd() * 0.16), cols: LAYERS[layers[k % layers.length]].colors, s: Math.floor(rnd() * 1e6) });
+      const big = R > 60 * this.S; items.push({ x: x + Math.cos(a) * R * 0.95 * d, y: base + Math.sin(a) * R * 0.75 * d, r: R * (big ? 0.15 + rnd() * 0.12 : 0.24 + rnd() * 0.16), cols: palettes[k % palettes.length], s: Math.floor(rnd() * 1e6) });
     }
     items.sort((a, b) => a.y - b.y);
     c.save(); c.translate(x, base); c.scale(1 + bump * 0.04, 1 - bump * 0.06); c.translate(-x, -base);
-    c.fillStyle = darken(LAYERS[layers[0]].colors[1], 0.2);
+    c.fillStyle = darken(palettes[0][1], 0.2);
     c.beginPath(); c.ellipse(x, base, R * 0.98, R * 0.7, 0, Math.PI, TAU); c.fill();
     for (const it of items) this.miniBall(c, it.x, it.y, it.r, it.cols, it.s);
     c.restore();
@@ -1238,9 +1505,9 @@ export class Scene {
   drawPile(c, game) {
     const S = this.S; const x = this.pileX; const y = this.pileY; const R = this.pileR;
     const bw = 46 * S; const bh = 30 * S; const top = y - bh;
-    const layers = []; for (let i = 0; i <= Math.min(game.layer, 4); i++) layers.push(i);
+    const pals = []; for (let i = Math.min(game.layer, 4); i >= 0; i--) pals.push(this.L(i).colors);
     // yarn heap behind the basket rim
-    this.heap(c, x, top + 4 * S, Math.max(R, bw * 0.75), layers.reverse(), 77 + layers.length, this.pileBump);
+    this.heap(c, x, top + 4 * S, Math.max(R, bw * 0.75), pals, 77 + pals.length, this.pileBump);
     // the basket
     c.save();
     c.shadowColor = 'rgba(15,8,30,0.5)'; c.shadowBlur = 6 * this.dpr; c.shadowOffsetY = 3 * this.dpr;
@@ -1265,13 +1532,14 @@ export class Scene {
     c.restore();
   }
 
-  drawBigPile(c) {
+  drawBigPile(c) { // the whole world, wound into one heap, in this planet's colors
     const S = this.S; const R = this.maxR * 0.78; const base = this.groundY + 6 * S;
     c.fillStyle = 'rgba(12,8,30,0.38)'; c.beginPath(); c.ellipse(this.cx, base + 4 * S, R * 1.1, R * 0.16, 0, 0, TAU); c.fill();
     const g = c.createRadialGradient(this.cx, base - R * 0.5, 0, this.cx, base - R * 0.5, R * 1.9);
-    g.addColorStop(0, `rgba(255,220,130,${0.35 + 0.1 * Math.sin(this.t * 2)})`); g.addColorStop(1, 'rgba(255,220,130,0)');
+    const [gr, gg, gb] = hexRgb(this.L(4).colors[2]);
+    g.addColorStop(0, `rgba(${gr},${gg},${gb},${0.35 + 0.1 * Math.sin(this.t * 2)})`); g.addColorStop(1, `rgba(${gr},${gg},${gb},0)`);
     c.fillStyle = g; c.beginPath(); c.arc(this.cx, base - R * 0.5, R * 1.9, 0, TAU); c.fill();
-    this.heap(c, this.cx, base, R, [0, 1, 2, 3, 4], 1234, 0);
+    this.heap(c, this.cx, base, R, this.layersInfo.map((l) => l.colors), 1234 + (this.world % 4), 0);
   }
 
   // ---------- cats ----------
@@ -1297,7 +1565,9 @@ export class Scene {
     const gear = PROJECTS.filter((p) => p.wear === st.kind && game.has(p.id)).map((p) => p.id);
     const h = st.h; const pop = elastic(st.pop);
     if (pop <= 0.01) return;
-    const hop = Math.sin(st.hop * Math.PI) * 0.3 * h;
+    // a buy hop, or the milestone's happy double jump
+    const ju = st.jump ? 1 - st.jump : 1;
+    const hop = Math.sin(st.hop * Math.PI) * 0.3 * h + (st.jump ? Math.abs(Math.sin(ju * TAU)) * 0.42 * h * (1 - ju * 0.35) : 0);
     const bob = Math.sin(st.ph * 2.2) * 0.012;
     c.save();
     c.translate(st.x, st.y - hop);
@@ -1378,12 +1648,19 @@ export class Scene {
   drawKnot(c, game) {
     const k = this.knotScreen(game); if (!k) return;
     const kind = game.knot.kind; const col = kind === 'frenzy' ? GOLD : RASP; const t = this.t;
+    const paused = !!game.holdKnots;
+    // its last seconds: it pulses fast, blinks and its life ring turns red (paused while a window is open)
+    const warn = !paused && game.knot.life <= RULES.knotWarn;
+    const urgency = warn ? 1 - clamp(game.knot.life / RULES.knotWarn, 0, 1) : 0;
     const appear = elastic(this.knotAppear);
-    const kr = k.r * appear * (1 + 0.08 * Math.sin(t * 7));
+    const kr = k.r * appear * (1 + (warn ? 0.13 + 0.05 * urgency : 0.08) * Math.sin(t * (warn ? 16 + 8 * urgency : 7)));
     const life = clamp(game.knot.life / RULES.knotLife, 0, 1);
+    const blink = warn ? 0.5 + 0.5 * Math.sin(t * (12 + 10 * urgency)) : 1;
+    const WARN = '#ff3048';
     c.save(); c.translate(k.x, k.y);
+    const glowCol = warn ? mix(col, WARN, 0.6) : col;
     const g = c.createRadialGradient(0, 0, 0, 0, 0, kr * 2.3);
-    g.addColorStop(0, rgba(col, 0.5)); g.addColorStop(1, rgba(col, 0));
+    g.addColorStop(0, rgba(glowCol, warn ? 0.4 + 0.35 * blink : 0.5)); g.addColorStop(1, rgba(glowCol, 0));
     c.fillStyle = g; c.beginPath(); c.arc(0, 0, kr * 2.3, 0, TAU); c.fill();
     c.fillStyle = 'rgba(15,8,30,0.35)'; c.beginPath(); c.ellipse(kr * 0.12, kr * 0.25, kr * 0.95, kr * 0.85, 0, 0, TAU); c.fill();
     c.lineCap = 'round';
@@ -1396,11 +1673,17 @@ export class Scene {
     }
     c.fillStyle = col; c.beginPath(); c.arc(0, 0, kr * 0.3, 0, TAU); c.fill();
     c.strokeStyle = rgba(lighten(col, 0.6), 0.7); c.lineWidth = 1.2; c.setLineDash([3, 2.5]); c.beginPath(); c.arc(0, 0, kr * 0.2, 0, TAU); c.stroke(); c.setLineDash([]);
-    // life ring
-    c.lineWidth = Math.max(2, kr * 0.12);
-    c.strokeStyle = 'rgba(255,250,240,0.2)'; c.beginPath(); c.arc(0, 0, kr * 1.45, 0, TAU); c.stroke();
-    c.strokeStyle = life < 0.25 && Math.sin(t * 16) > 0 ? RASP : 'rgba(255,250,240,0.9)';
+    // life ring (stands still while knots are paused)
+    c.lineWidth = Math.max(2, kr * (warn ? 0.17 : 0.12));
+    c.strokeStyle = warn ? rgba(WARN, 0.3) : 'rgba(255,250,240,0.2)'; c.beginPath(); c.arc(0, 0, kr * 1.45, 0, TAU); c.stroke();
+    if (warn) { c.shadowColor = WARN; c.shadowBlur = (6 + 10 * blink) * this.dpr; }
+    c.strokeStyle = warn ? (blink > 0.35 ? WARN : '#ffd0d6') : paused ? 'rgba(255,250,240,0.55)' : 'rgba(255,250,240,0.9)';
     c.setLineDash([kr * 0.22, kr * 0.12]); c.beginPath(); c.arc(0, 0, kr * 1.45, -Math.PI / 2, -Math.PI / 2 + life * TAU); c.stroke(); c.setLineDash([]);
+    c.shadowBlur = 0;
+    if (paused) { // a little stitched pause mark at the top of the ring
+      c.fillStyle = 'rgba(255,250,240,0.85)'; const pw = Math.max(2, kr * 0.09); const ph = Math.max(6, kr * 0.34);
+      c.fillRect(-pw * 1.8, -kr * 1.45 - ph / 2, pw, ph); c.fillRect(pw * 0.8, -kr * 1.45 - ph / 2, pw, ph);
+    }
     if (kind === 'frenzy') for (let i = 0; i < 3; i++) { const a = t * 3 + (i * TAU) / 3; this.star4(c, Math.cos(a) * kr * 1.45, Math.sin(a) * kr * 1.45, kr * 0.28, '#fff3b0'); }
     c.restore();
   }
@@ -1428,12 +1711,57 @@ export class Scene {
   drawFloaters(c) {
     c.save(); c.textAlign = 'center'; c.textBaseline = 'middle'; c.lineJoin = 'round';
     for (const f of this.floaters) {
-      const k = f.life / f.max; const s = f.size * (k > 0.85 ? 1 + (k - 0.85) * 2.5 : 1);
+      const k = f.life / f.max; const s = f.size * (k > 0.82 ? 1 + (k - 0.82) * 2.2 : 1);
       c.globalAlpha = Math.min(1, k * 2.5);
       c.font = `bold ${Math.round(s)}px ${FONT}`;
-      c.strokeStyle = 'rgba(28,18,48,0.9)'; c.lineWidth = Math.max(3, s * 0.22); c.strokeText(f.text, f.x, f.y);
-      c.fillStyle = f.col; c.fillText(f.text, f.x, f.y);
+      const lw = Math.max(3, s * 0.24);
+      if (!f.glyph) {
+        c.strokeStyle = 'rgba(28,18,48,0.9)'; c.lineWidth = lw; c.strokeText(f.text, f.x, f.y);
+        c.fillStyle = f.col; c.fillText(f.text, f.x, f.y);
+        continue;
+      }
+      // "+12.3k" and a little yarn ball (the currency), centred together
+      const tw = c.measureText(f.text).width; const gr = s * 0.36; const gap = s * 0.18;
+      const x0 = f.x - (gr * 2 + gap) / 2; const gx = x0 + tw / 2 + gap + gr; const gy = f.y + s * 0.02;
+      c.strokeStyle = 'rgba(28,18,48,0.9)'; c.lineWidth = lw; c.strokeText(f.text, x0, f.y);
+      c.fillStyle = f.col; c.fillText(f.text, x0, f.y);
+      const cols = f.glyph;
+      c.fillStyle = 'rgba(28,18,48,0.9)'; c.beginPath(); c.arc(gx, gy, gr + lw * 0.45, 0, TAU); c.fill();
+      c.fillStyle = cols[0]; c.beginPath(); c.arc(gx, gy, gr, 0, TAU); c.fill();
+      c.strokeStyle = cols[2]; c.lineWidth = Math.max(1, gr * 0.28); c.lineCap = 'round';
+      c.beginPath(); c.ellipse(gx, gy, gr * 0.78, gr * 0.36, -0.6, 0, TAU); c.stroke();
+      c.strokeStyle = cols[1]; c.beginPath(); c.arc(gx + gr * 0.2, gy - gr * 0.1, gr * 0.55, 1.9, 4.2); c.stroke();
+      c.strokeStyle = cols[0]; c.lineWidth = Math.max(1, gr * 0.3);
+      c.beginPath(); c.moveTo(gx + gr * 0.7, gy + gr * 0.7); c.quadraticCurveTo(gx + gr * 1.3, gy + gr * 0.9, gx + gr * 1.2, gy + gr * 1.4); c.stroke();
     }
     c.restore();
+  }
+
+  // Milestone rosettes: a stitched felt "x2" over the first cat of the kind that just doubled.
+  drawBadges(c, game) {
+    if (!this.badges.length) return;
+    const S = Math.max(0.8, this.S);
+    for (const bd of this.badges) {
+      const st = this.cats.get(`${bd.kind}#0`); if (!st) continue;
+      const k = bd.t / bd.max; const pop = elastic(clamp(bd.t / 0.45, 0, 1)); const fade = 1 - smooth(0.78, 1, k);
+      const r = 18 * S * pop; if (r < 0.5) continue;
+      const x = st.x + st.face * st.h * 0.05; const y = st.y - st.h * 1.22 - 12 * S - bd.t * 6 * S;
+      c.save(); c.globalAlpha = fade; c.translate(x, y); c.rotate(Math.sin(bd.t * 5) * 0.08);
+      // ribbon tails
+      for (const [sx, col] of [[-1, RASP], [1, TEAL]]) {
+        c.fillStyle = col; c.beginPath(); c.moveTo(sx * r * 0.15, r * 0.4); c.lineTo(sx * r * 0.75, r * 1.55); c.lineTo(sx * r * 0.45, r * 1.38); c.lineTo(sx * r * 0.2, r * 1.62); c.lineTo(-sx * r * 0.1, r * 0.5); c.closePath(); c.fill();
+      }
+      // scalloped gold rosette
+      c.save(); c.shadowColor = 'rgba(12,6,25,0.5)'; c.shadowBlur = 4 * this.dpr; c.shadowOffsetY = 2 * this.dpr;
+      c.fillStyle = GOLD; c.beginPath();
+      for (let i = 0; i < 12; i++) { const a = (i / 12) * TAU; c.moveTo(Math.cos(a) * r * 0.82 + r * 0.26, Math.sin(a) * r * 0.82); c.arc(Math.cos(a) * r * 0.82, Math.sin(a) * r * 0.82, r * 0.26, 0, TAU); }
+      c.arc(0, 0, r * 0.86, 0, TAU); c.fill(); c.restore();
+      c.fillStyle = CREAM; c.beginPath(); c.arc(0, 0, r * 0.7, 0, TAU); c.fill();
+      c.setLineDash([2.4, 2]); c.lineWidth = 1.1; c.strokeStyle = rgba(RASP, 0.85); c.beginPath(); c.arc(0, 0, r * 0.58, 0, TAU); c.stroke(); c.setLineDash([]);
+      c.fillStyle = INK; c.font = `bold ${Math.round(r * 0.78)}px ${FONT}`; c.textAlign = 'center'; c.textBaseline = 'middle';
+      c.fillText(bd.text, 0, r * 0.04);
+      for (let i = 0; i < 3; i++) { const a = bd.t * 2.6 + (i * TAU) / 3; this.star4(c, Math.cos(a) * r * 1.45, Math.sin(a) * r * 1.3, (3 + 1.5 * Math.sin(bd.t * 9 + i)) * S, i % 2 ? '#fff3b0' : GOLD); }
+      c.restore();
+    }
   }
 }
