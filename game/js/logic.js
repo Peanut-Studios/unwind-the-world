@@ -369,7 +369,7 @@ export class Game {
     this.seen = { kitten: true };
     this.cats = this.startCats();
     if (this.cats.tabby) this.seen.tabby = true;
-    this.projects = []; this.momentum = 0; this.knot = null; this.frenzy = 0; this.flow = 0;
+    this.projects = []; this.momentum = 0; this.knot = null; this.frenzy = 0; this.flow = 0; this.bestFlow = 0;
     this.knotTimer = this.nextKnotDelay();
     this.pendingPicks += 1;
     if (!this.heirloomOffer.length) this.rollHeirlooms();

@@ -2,7 +2,7 @@
 // Rule checks on the pure logic (data.js, logic.js), then the playtest bot (bot.js)
 // plays whole worlds. Exit code 0 = pass, 1 = fail. Update the bot when the mechanic
 // changes; never delete checks to make it pass.
-import { RULES, LAYERS, CATS, PROJECTS } from '../game/js/data.js';
+import { RULES, LAYERS, CATS, PROJECTS, WORLDS, HEIRLOOMS } from '../game/js/data.js';
 import { Game, fmt, fmtMeters, fmtTime, CAT_BY_ID, PROJECT_BY_ID } from '../game/js/logic.js';
 import { Bot, apply } from '../game/js/bot.js';
 
@@ -88,7 +88,7 @@ function checkCats() {
 
   const c = new Game(1);
   c.cats.tabby = 10;
-  check(near(c.rate(), CAT_BY_ID.kitten.rate + 10 * CAT_BY_ID.tabby.rate), 'cats pull rate() meters per second');
+  check(near(c.rate(), CAT_BY_ID.kitten.rate + 10 * CAT_BY_ID.tabby.rate * 2), 'cats pull rate() meters per second (10 Tabbies have doubled once)');
   const u0 = c.unwound; c.step(2);
   check(near(c.unwound - u0, c.rate() * 2), 'cats pull rate() x dt on step');
 }
@@ -100,7 +100,7 @@ function checkProjects() {
   check(!g.shopProjects().some((p) => p.id === 'mittens'), 'the shop hides projects whose need is not met');
   g.cats.kitten = 5;
   const kr = g.catRate('kitten');
-  check(g.buyProject('mittens') && near(g.catRate('kitten'), kr * 2), 'cat x2 (Kitten Mittens) doubles that cat\'s catRate');
+  check(g.buyProject('mittens') && near(g.catRate('kitten'), kr * PROJECT_BY_ID.mittens.effect.x), `cat x${PROJECT_BY_ID.mittens.effect.x} (Kitten Mittens) multiplies that cat's catRate`);
   check(g.drain().some((e) => e.type === 'project' && e.id === 'mittens' && e.wear === 'kitten'), 'buying a project emits {id, wear}');
   check(!g.buyProject('mittens') && g.has('mittens'), 'a project can only be bought once');
   const y = g.yarn;
@@ -114,7 +114,7 @@ function checkProjects() {
   const v = new Game(1); v.yarn = 1e9;
   const ypm = v.yarnPerMeter();
   v.buyProject('spinwheel');
-  check(near(v.yarnPerMeter(), ypm * 1.5), 'value x1.5 (Spinning Wheel) multiplies yarnPerMeter');
+  check(near(v.yarnPerMeter(), ypm * PROJECT_BY_ID.spinwheel.effect.x), `value x${PROJECT_BY_ID.spinwheel.effect.x} (Spinning Wheel) multiplies yarnPerMeter`);
 
   const f = new Game(1); f.yarn = 1e9; f.cats.tabby = 10;
   const base = f.metersPerTurn();
@@ -136,10 +136,10 @@ function checkProjects() {
   const a = new Game(1); a.yarn = 1e9; a.cats.tabby = 3;
   const tr = a.rate();
   a.buyProject('catnip');
-  check(near(a.rate(), tr * 1.5), 'allCats (Catnip Pouch) multiplies every cat');
+  check(near(a.rate(), tr * PROJECT_BY_ID.catnip.effect.x), 'allCats (Catnip Pouch) multiplies every cat');
   const kn = new Game(1); kn.yarn = 1e9;
   kn.buyProject('laser'); kn.buyProject('feather');
-  check(kn.knotRateMult() === 1.6 && kn.knotRewardMult() === 2, 'knotRate and knotReward projects apply');
+  check(kn.knotRateMult() === 1.6 && kn.knotRewardMult() === 1.5, 'knotRate and knotReward projects apply');
 }
 
 function checkLayers() {
@@ -290,7 +290,7 @@ function checkSave() {
   runFor(g, bot, 600);
   while (g.knot || g.frenzy > 0) { g.step(0.25); for (const a of bot.decide(g, 0.25)) apply(g, a); g.drain(); }
   const save = JSON.parse(JSON.stringify(g.toSave(123456)));
-  check(save.v === 1 && save.savedAt === 123456, 'toSave records the version and savedAt');
+  check(save.v === 2 && save.savedAt === 123456, 'toSave records the version and savedAt');
   const l = Game.fromSave(save);
   const same = l && ['time', 'worldTime', 'world', 'yarn', 'lifetimeYarn', 'worldYarn', 'unwound', 'layer', 'turns', 'knotsUntied', 'done', 'seed']
     .every((k) => l[k] === g[k]);
@@ -309,11 +309,75 @@ function checkSave() {
   check(junk && junk.yarn === 0 && junk.cats.tabby === 0 && junk.cats.kitten === 2 && junk.projects.join() === 'needles' && junk.layer === LAYERS.length - 1, 'fromSave cleans bad fields');
 }
 
+function checkUpdate2() {
+  // cat milestones
+  const m = new Game(1);
+  check(m.milestones(9) === 0 && m.milestones(10) === 1 && m.milestones(25) === 2 && m.milestones(300) === 9 && m.milestones(400) === 10, 'milestones at 10, 25, ... 300, then every 100');
+  check(m.nextMilestone(0) === 10 && m.nextMilestone(10) === 25 && m.nextMilestone(300) === 400, 'nextMilestone names the next doubling');
+  m.cats.tabby = 9; m.yarn = 1e12; const r9 = m.catRate('tabby');
+  const gain = m.catGain('tabby');
+  m.buyCat('tabby', 1);
+  check(near(m.catRate('tabby'), r9 * 2) && m.drain().some((e) => e.type === 'milestone' && e.id === 'tabby' && e.count === 10), 'the 10th Tabby doubles every Tabby and says so');
+  check(near(gain, (10 * r9 * 2 - 9 * r9) * m.yarnPerMeter()), 'catGain counts the milestone doubling');
+  check(m.bestCat() !== null && CAT_BY_ID[m.bestCat()], 'bestCat names a revealed cat');
+  // frenzy winding: the needles' share follows the frenzy
+  const f = new Game(1); f.yarn = 1e12; f.cats.tabby = 30; f.buyProject('circular');
+  const before = f.metersPerTurn(); f.frenzy = 5;
+  check(f.metersPerTurn() > before * 2, `winding in a frenzy pulls more (${fmt(before)} -> ${fmt(f.metersPerTurn())} m a turn)`);
+  // flow counts winding
+  const w = new Game(1); for (let i = 0; i < 300; i++) { w.wind(1.5 / 60); w.step(1 / 60); }
+  check(w.flow > w.yarnRate() * 2 && w.bestFlow >= w.flow * 0.99, `Yarn/s shows winding too (flow ${n(w.flow)} vs cats ${n(w.yarnRate())})`);
+  // knots wait while a window is open, and knotValue says what one is worth
+  const k = new Game(3); while (!k.knot) k.step(0.5);
+  const life = k.knot.life; k.holdKnots = true; for (let i = 0; i < 100; i++) k.step(0.25);
+  check(k.knot && k.knot.life === life, 'a knot waits while a window covers the ball');
+  k.holdKnots = false;
+  const kv = k.knotValue();
+  check(kv && (kv.kind === 'frenzy' ? kv.mult === k.frenzyMult() && kv.seconds === k.frenzySeconds() : kv.yarn > 0), 'knotValue tells what the knot is worth');
+  // layer countdown
+  const l = new Game(1); l.wind(3);
+  check(near(l.layerLeft(), l.layerLength(0) - l.unwound), 'layerLeft counts down to the next layer');
+  // layers grow evenly enough that a new layer moves: no layer is over 2000x the one before
+  check(LAYERS.every((L, i) => i === 0 || L.length / LAYERS[i - 1].length < 2000), 'no layer is over 2000x longer than the one before');
+  // worlds and heirlooms
+  const g = new Game(5); g.unwound = g.worldLength() - 1; g.layer = LAYERS.length - 1; g.wind(10);
+  check(g.done, 'the world can be finished');
+  const p0 = g.projectCost('needles'); const c0 = g.catCost('kitten');
+  g.reknit();
+  check(g.world === 1 && g.worldInfo().id === 'candy' && g.layerInfo(0).name !== LAYERS[0].name && g.layerInfo(0).colors[0] !== LAYERS[0].colors[0], `world 2 is a new planet (${g.worldInfo().name}: ${g.layerInfo(0).name})`);
+  check(g.worldInfo().rule && g.worldInfo().ruleText && g.knotRateMult() === 2, 'Candy Planet has its own rule (knots twice as often)');
+  check(near(g.projectCost('needles'), p0 * RULES.worldGrowth, 1e-6, 1) && g.catCost('kitten') > c0, 'prices grow with the world');
+  check(g.pendingPicks === 1 && g.heirloomOffer.length === RULES.heirloomChoices && new Set(g.heirloomOffer).size === RULES.heirloomChoices, 'a finished world offers 3 different heirlooms');
+  const pick = g.heirloomOffer.includes('cattree') ? 'cattree' : g.heirloomOffer[0];
+  const rate0 = g.catRate('kitten');
+  check(!g.pickHeirloom('nope') && g.pickHeirloom(pick) && g.heirloom(pick) === 1 && g.pendingPicks === 0, 'picking an heirloom keeps it');
+  if (pick === 'cattree') check(near(g.catRate('kitten'), rate0 * 1.5), 'Cat Tree makes cats pull 1.5x');
+  const names = new Set([0, 1, 2, 3, 4].map((i) => new Game(1).worldInfo(i).name));
+  check(names.size === 5 && new Game(1).worldInfo(5).name === 'Candy Planet II', 'worlds cycle with new names (Candy Planet II)');
+  check(WORLDS.every((W) => !W.layers || (W.layers.length === 5 && W.layers.every((L) => L.name && L.note && L.colors.length === 3))), 'every planet names and colors all five layers');
+  check(HEIRLOOMS.every((h) => h.max >= 1 && h.desc && h.name), 'every heirloom has a name, desc and max');
+  const st = new Game(1); st.heirlooms.basket = 2; const sc = st.startCats();
+  check(sc.kitten === 21 && sc.tabby === 10, 'Kitten Basket adds starting cats');
+  const save2 = JSON.parse(JSON.stringify(g.toSave()));
+  const g2 = Game.fromSave(save2);
+  check(g2 && g2.world === 1 && g2.heirloom(pick) === 1 && g2.pendingPicks === 0, 'heirlooms and the world survive save and load');
+  // version 1 saves still load, keeping how far through the layer they were
+  const v1 = { v: 1, savedAt: 1, seed: 3, world: 0, layer: 1, unwound: 10000 + 0.5 * 1500000, yarn: 5000, worldYarn: 9000, cats: { kitten: 12, tabby: 8 }, projects: ['needles', 'mittens'], seen: { kitten: true, tabby: true } };
+  const m1 = Game.fromSave(v1);
+  check(m1 && m1.layer === 1 && near(m1.layerProgress(), 0.5, 1e-6) && m1.cats.tabby === 8 && m1.has('mittens') && m1.pendingPicks === 0, `a v1 save halfway through layer 2 loads halfway through layer 2 (${(m1.layerProgress() * 100).toFixed(1)}%)`);
+  const v1w = { ...v1, world: 2, layer: 3, unwound: (10000 + 1500000 + 2500000000 + 0.25 * 80000000000) * 36, yarn: 1e6 };
+  const m2 = Game.fromSave(v1w);
+  check(m2 && m2.world === 2 && m2.layer === 3 && near(m2.layerProgress(), 0.25, 1e-6) && m2.pendingPicks === 2 && m2.heirloomOffer.length === 3 && near(m2.yarn, 1e6 * 64), 'a v1 save on world 3 keeps its place, owes 2 heirlooms and keeps its buying power');
+  const v1d = { ...v1, done: true, layer: 4, unwound: 1e30 };
+  const m3 = Game.fromSave(v1d);
+  check(m3 && m3.done && m3.remaining() === 0, 'a finished v1 world loads as finished');
+}
+
 function checkData() {
   const ids = PROJECTS.map((p) => p.id);
   check(new Set(ids).size === ids.length, `every project id is unique (${ids.length} projects)`);
   check(new Set(CATS.map((c) => c.id)).size === CATS.length && new Set(LAYERS.map((l) => l.id)).size === LAYERS.length, 'cat and layer ids are unique');
-  const KINDS = { cat: ['cat', 'x'], allCats: ['x'], wind: ['x'], windFromRate: ['pct'], momentum: ['add'], knotRate: ['x'], knotReward: ['x'], value: ['x'], offline: ['hours', 'pct'] };
+  const KINDS = { cat: ['cat', 'x'], allCats: ['x'], wind: ['x'], windFromRate: ['pct'], momentum: ['add'], knotRate: ['x'], knotReward: ['x'], value: ['x'], offline: ['hours', 'pct'], frenzyTime: ['x'] };
   const badKind = PROJECTS.filter((p) => !KINDS[p.effect.kind] || KINDS[p.effect.kind].some((f) => p.effect[f] === undefined));
   check(badKind.length === 0, `every effect kind is known and complete${badKind.length ? ` (bad: ${badKind.map((p) => p.id)})` : ''}`);
   const badCat = PROJECTS.filter((p) => (p.wear && !CAT_BY_ID[p.wear]) || (p.need?.cat && !CAT_BY_ID[p.need.cat]) || (p.effect.cat && !CAT_BY_ID[p.effect.cat]));
@@ -324,7 +388,7 @@ function checkData() {
   check(CATS.every((c) => Array.isArray(c.coat) && c.coat.length === 3 && c.coat.every(hex)), 'every cat has 3 coat colors');
   check(LAYERS.every((l, i) => i === 0 || l.value > LAYERS[i - 1].value), 'deeper layers pay more per meter');
   check(CATS.every((c, i) => i === 0 || (c.cost > CATS[i - 1].cost && c.rate > CATS[i - 1].rate)), 'each cat costs and pulls more than the last');
-  check(LAYERS.length === 5 && CATS.length === 8 && PROJECTS.length === 30, `5 layers, 8 cats, 30 projects (${LAYERS.length}, ${CATS.length}, ${PROJECTS.length})`);
+  check(LAYERS.length === 5 && CATS.length === 8 && PROJECTS.length === 38, `5 layers, 8 cats, 38 projects (${LAYERS.length}, ${CATS.length}, ${PROJECTS.length})`);
 }
 
 function checkFormat() {
@@ -413,6 +477,7 @@ checkKnots();
 checkOffline();
 checkSave();
 checkData();
+checkUpdate2();
 checkFormat();
 checkBots();
 console.log(`playtest took ${((Date.now() - t0) / 1000).toFixed(1)} s`);
