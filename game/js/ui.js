@@ -1,14 +1,21 @@
 // The page around the stage: top bar, cat shop, knitting projects, stats, modals, tooltips, toasts.
 // Builds its DOM once and then only touches text, classes and `disabled` that changed
 // (main.js calls refresh() about ten times a second). Pure view: it never changes the game.
-import { LAYERS, CATS, PROJECTS, RULES } from './data.js';
-import { fmt, fmtMeters, fmtTime, CAT_BY_ID, PROJECT_BY_ID } from './logic.js';
+import { LAYERS, CATS, PROJECTS, RULES, HEIRLOOMS } from './data.js';
+import { fmt, fmtMeters, fmtTime, CAT_BY_ID, PROJECT_BY_ID, HEIRLOOM_BY_ID } from './logic.js';
 
 const $ = (id) => document.getElementById(id);
 const YARN = '<svg class="yarn-i" aria-hidden="true"><use href="#iYarn"/></svg>';
 const LOCK = '<svg aria-hidden="true"><use href="#iLock"/></svg>';
+const KNOT = '<svg viewBox="0 0 24 24"><use href="#iKnot"/></svg>';
 const plural = (n, one, many = `${one}s`) => `${n === 1 ? one : many}`;
-const catPlural = (c) => (c.id === 'sphynx' ? 'Sphynxes' : c.id === 'siamese' ? 'Siamese' : `${c.name}s`);
+const PLURAL = { kitten: 'Kittens', tabby: 'Tabbies', chonk: 'Chonks', siamese: 'Siamese', mainecoon: 'Maine Coons', sphynx: 'Sphynxes', lion: 'Lions', cosmic: 'Cosmic Cats' };
+export const catPlural = (c) => PLURAL[c.id] || `${c.name}s`;
+const cats = (c, n) => `${fmt(n)} ${n === 1 ? c.name : catPlural(c)}`;
+// Percent with 2 decimals below 1% (so early progress still moves), 1 decimal above.
+const pct = (p) => { const v = Math.max(0, p) * 100; return `${v < 1 ? v.toFixed(2) : v >= 99.95 && v < 100 ? '99.9' : v.toFixed(1)}%`; };
+const hrs = (h) => `${fmt(h)} ${h === 1 ? 'hour' : 'hours'}`;
+const esc = (s) => String(s).replace(/"/g, '&quot;');
 
 function setText(el, v) { if (el._v !== v) { el._v = v; el.textContent = v; } }
 function setHTML(el, v) { if (el._h !== v) { el._h = v; el.innerHTML = v; } }
@@ -17,6 +24,21 @@ function setTip(el, v) { if (el.dataset.tip !== v) el.dataset.tip = v; }
 function setDisabled(el, v) { if (el.disabled !== !!v) el.disabled = !!v; }
 function setHidden(el, v) { if (el.hidden !== !!v) el.hidden = !!v; }
 export function replay(el, cls) { el.classList.remove(cls); void el.offsetWidth; el.classList.add(cls); }
+
+// Yarn one full turn pays at full momentum, optionally with one more winding project
+// ({wind: x} needles, {pct} turns that pull a share of the cats, {add} momentum).
+export function fullTurnYarn(g, extra = {}) {
+  const m = (RULES.windPerTurn * g.windMult() * (extra.wind || 1) + (g.windFromRate() + (extra.pct || 0)) * g.rate()) * (g.momentumMax() + (extra.add || 0));
+  return m * g.yarnPerMeter();
+}
+// What a knot is worth, in words: {head, sub}.
+export function knotWords(g) {
+  const v = g.knotValue(); if (!v) return null;
+  if (v.kind === 'frenzy') return { head: `Golden knot: cats x${fmt(v.mult)} for ${fmt(v.seconds)} s`, sub: 'a frenzy: wind hard while it lasts' };
+  const catsPart = g.rate(true) * RULES.bundleSeconds * g.knotRewardMult();
+  const what = v.meters <= catsPart * 1.0001 ? (RULES.bundleSeconds === 60 ? 'a minute of your cats' : `${RULES.bundleSeconds} s of your cats`) : `${RULES.bundleMinTurns} turns of winding`;
+  return { head: `Knot: +${fmt(v.yarn)} Yarn`, sub: what };
+}
 
 // ---------- felt cat faces (inline SVG, in each cat's coat colors) ----------
 export function catSVG(cat, mystery = false) {
@@ -64,7 +86,7 @@ export function catSVG(cat, mystery = false) {
 // ---------- knitting project icons (viewBox 24) ----------
 const GARMENT = {
   mittens: 'mitten', legwarmers: 'mitten', pompom: 'hat', beret: 'beret', earmuffs: 'hat', crown: 'crown', hood: 'hat',
-  scarf: 'scarf', starscarf: 'scarf', shawl: 'scarf', cape: 'scarf', poncho: 'scarf',
+  scarf: 'scarf', starscarf: 'scarf', shawl: 'scarf', cape: 'scarf', poncho: 'poncho',
   sweater: 'sweater', turtleneck: 'sweater', bodysuit: 'sweater', blanket: 'sweater',
 };
 export function projSVG(p) {
@@ -78,6 +100,7 @@ export function projSVG(p) {
       if (g === 'hat') return `${o}<path d="M4 18a8 8 0 0 1 16 0z" fill="${col}"/><rect x="3" y="16.5" width="18" height="4.2" rx="2" fill="${rib}"/><path d="M5 18.6h14" stroke="#fff" stroke-opacity=".5" stroke-dasharray="1.4 1.4"/><circle cx="12" cy="7.2" r="3.4" fill="${accent}" stroke="rgba(0,0,0,.18)"/></svg>`;
       if (g === 'beret') return `${o}<ellipse cx="12" cy="13" rx="9.5" ry="5.5" fill="${col}"/><path d="M6 16.5q6 3 12 0" stroke="${rib}" stroke-width="2.6" fill="none" ${st}/><path d="M12 7.6v-2.6" stroke="${rib}" stroke-width="2" ${st}/><ellipse cx="12" cy="12.6" rx="7" ry="3.3" fill="none" stroke="#fff" stroke-opacity=".45" stroke-dasharray="1.4 1.3"/></svg>`;
       if (g === 'crown') return `${o}<path d="M4 19V8l4.2 4L12 5l3.8 7L20 8v11z" fill="#f2c443" stroke="#b8861a" stroke-width="1.2" ${st}/><path d="M4.5 16.5h15" stroke="${col}" stroke-width="2.4"/><circle cx="12" cy="12.6" r="1.4" fill="${col}"/></svg>`;
+      if (g === 'poncho') return `${o}<path d="M8.6 4.2h6.8L22 15.4q-10 5.6-20 0z" fill="${col}" stroke-linejoin="round"/><ellipse cx="12" cy="5.6" rx="2.7" ry="1.5" fill="#4a3428" opacity=".5"/><path d="M5.3 12q6.7 3.8 13.4 0M3.9 14q8.1 4.4 16.2 0" stroke="${accent}" stroke-width="1.5" fill="none"/><path d="M12 7.6v9.6" stroke="#fff" stroke-opacity=".45" stroke-dasharray="1.4 1.3"/><path d="M4 16.5v2.4M7 17.5v2.4M10 18.1v2.4M14 18.1v2.4M17 17.5v2.4M20 16.5v2.4" stroke="${rib}" stroke-width="1.3" ${st}/></svg>`;
       if (g === 'scarf') return `${o}<path d="M4 7.5q8 4 16 0v4.5q-8 4 -16 0z" fill="${col}"/><path d="M13.5 11.8l1 9.2h4.4l-1.6-10.6" fill="${col}"/><path d="M14 15h4.3M14.4 18h4.2M7.5 8.6v4.2M11.5 9.6v4.2M16 9.6v4.1" stroke="${accent}" stroke-width="1.8"/><path d="M14.6 21v1.6M16.4 21v1.6M18.2 21v1.6" stroke="${rib}" stroke-width="1.2" ${st}/></svg>`;
       return `${o}<path d="M8.5 4.5 12 6l3.5-1.5 5.5 3.8-2.4 4-2.1-1.2V20.5H7.5V11.1l-2.1 1.2-2.4-4z" fill="${col}" stroke-linejoin="round"/><path d="M9.5 4.6q2.5 3.6 5 0" stroke="${rib}" stroke-width="1.8" fill="none"/><path d="M7.5 18.6h9" stroke="${rib}" stroke-width="2.2"/><path d="M7.5 13h9M7.5 15.4h9" stroke="${accent}" stroke-width="1.5"/></svg>`;
     }
@@ -104,7 +127,24 @@ export function projSVG(p) {
       if (e.pct >= 1) return `${o}<rect x="3" y="7" width="18" height="13" rx="3" fill="#e0567a"/><path d="M3 11.5h18M3 15.5h18" stroke="#f6b3c6" stroke-width="1.4" stroke-dasharray="2 1.5"/><path d="M8 2.5q1.5 1.5 0 3M12 2q1.5 1.5 0 3M16 2.5q1.5 1.5 0 3" stroke="#f2c443" stroke-width="1.4" fill="none" stroke-linecap="round"/></svg>`;
       return `${o}<ellipse cx="12" cy="16.5" rx="9.5" ry="5" fill="#4fb0a5"/><ellipse cx="12" cy="15.4" rx="6.6" ry="2.8" fill="#bfe8e2"/><path d="M17.5 3.2a4.3 4.3 0 1 0 3.6 6.4 3.4 3.4 0 0 1-3.6-6.4z" fill="#f2c443"/><path d="M5 6h3l-3 3h3" stroke="#7a5a43" stroke-width="1.2" fill="none" ${st}/></svg>`;
     }
+    case 'frenzyTime': return `${o}<path d="M6 3h12M6 21h12" stroke="#8a5a3a" stroke-width="2.2" ${st}/><path d="M7.6 3.6h8.8q0 5-4.4 8.4 4.4 3.4 4.4 8.4H7.6q0-5 4.4-8.4-4.4-3.4-4.4-8.4z" fill="#bfe8e2" stroke="#4fb0a5" stroke-width="1.4" stroke-linejoin="round"/><path d="M9.5 6.4h5q-1 2.6-2.5 4.1-1.5-1.5-2.5-4.1z" fill="#f2c443"/><path d="M8.7 19.8q.8-3 3.3-4.4 2.5 1.4 3.3 4.4z" fill="#f2c443"/><path d="M20 5.5l.7 1.6 1.6.7-1.6.7-.7 1.6-.7-1.6-1.6-.7 1.6-.7z" fill="#e0567a"/><path d="M3.6 10l.5 1.1 1.1.5-1.1.5-.5 1.1-.5-1.1-1.1-.5 1.1-.5z" fill="#e0567a"/></svg>`;
     default: return `${o}<circle cx="12" cy="12" r="8" fill="#e0567a"/></svg>`;
+  }
+}
+
+// ---------- heirloom icons (viewBox 24, felt colors) ----------
+export function heirSVG(id) {
+  const o = '<svg viewBox="0 0 24 24" aria-hidden="true">'; const st = 'stroke-linecap="round" stroke-linejoin="round"';
+  switch (id) {
+    case 'needles': return `${o}<path d="M4 20.5 18.5 4M20 20.5 5.5 4" stroke="#d29f22" stroke-width="2.2" ${st}/><circle cx="18.8" cy="3.6" r="2" fill="#e0567a"/><circle cx="5.2" cy="3.6" r="2" fill="#e0567a"/><circle cx="12" cy="16.5" r="5.2" fill="#4fb0a5"/><path d="M7.6 15q4.4 1.6 8.8-.8M7.2 17.8q4.6 1.4 9.4-1.8" stroke="#bfe8e2" stroke-width="1.1" fill="none"/><path d="M12 9.5l.6-1.2.6 1.2" stroke="#f2c443" stroke-width="1" fill="none"/></svg>`;
+    case 'cattree': return `${o}<rect x="10.5" y="6" width="3" height="14" fill="#c98a52"/><path d="M10.5 9h3M10.5 12h3M10.5 15h3" stroke="#8a5a3a" stroke-width=".8"/><ellipse cx="12" cy="6" rx="6.5" ry="2" fill="#e0567a"/><ellipse cx="7.5" cy="13.5" rx="4.5" ry="1.6" fill="#4fb0a5"/><rect x="4" y="19.5" width="16" height="2.6" rx="1.3" fill="#e0567a"/><path d="M9.5 4.6 10.2 2l1.6 2M14.5 4.6 13.8 2l-1.6 2" fill="#7a5a43" stroke="#7a5a43" stroke-width="1.1" ${st}/><path d="M17 15.5q2 1.6 1 4" stroke="#f2c443" stroke-width="1.3" fill="none" ${st}/></svg>`;
+    case 'thimble': return `${o}<path d="M6.5 19.5V11a5.5 5.5 0 0 1 11 0v8.5z" fill="#b7ada0"/><g fill="#7a7266"><circle cx="9" cy="10.5" r=".9"/><circle cx="12" cy="9" r=".9"/><circle cx="15" cy="10.5" r=".9"/><circle cx="10.5" cy="13.2" r=".9"/><circle cx="13.5" cy="13.2" r=".9"/><circle cx="9" cy="15.8" r=".9"/><circle cx="12" cy="15.8" r=".9"/><circle cx="15" cy="15.8" r=".9"/></g><rect x="5.6" y="18.2" width="12.8" height="3" rx="1.2" fill="#e0567a"/><path d="M19.5 3.5l.8 1.8 1.8.8-1.8.8-.8 1.8-.8-1.8-1.8-.8 1.8-.8z" fill="#f2c443"/></svg>`;
+    case 'spindle': return `${o}<path d="M12 2v20" stroke="#8a5a3a" stroke-width="1.8" ${st}/><path d="M8 7.5q4-3 8 0v4q-4 3.2-8 0z" fill="#f2c443"/><path d="M8.4 8.6q3.6 2 7.2 0M8.4 10.6q3.6 2 7.2 0" stroke="#d29f22" stroke-width="1" fill="none"/><ellipse cx="12" cy="16.5" rx="7" ry="2.2" fill="#e0567a"/><ellipse cx="12" cy="16.1" rx="4.6" ry="1.1" fill="none" stroke="#f6b3c6" stroke-dasharray="1.2 1.1"/></svg>`;
+    case 'pattern': return `${o}<path d="M4 4.5h7.2q1 0 1 1.2V21q-1-1.2-2.2-1.2H4z" fill="#4fb0a5"/><path d="M20 4.5h-7.2q-1 0-1 1.2V21q1-1.2 2.2-1.2H20z" fill="#3b978c"/><path d="M5.6 6.5h4.6v11.2H5.6zM13.8 6.5h4.6v11.2h-4.6z" fill="none" stroke="#bfe8e2" stroke-dasharray="1.3 1.1"/><path d="M7 10.5l1 1.2 1-1.2M7 13.5l1 1.2 1-1.2M15.2 10.5l1 1.2 1-1.2M15.2 13.5l1 1.2 1-1.2" stroke="#f2c443" stroke-width="1.1" fill="none" ${st}/><path d="M16.5 4.5v5l1.3-1.1 1.3 1.1v-5" fill="#e0567a"/></svg>`;
+    case 'basket': return `${o}<path d="M8.5 9.5 9.6 5.8l2 2.8M15.5 9.5l-1.1-3.7-2 2.8" fill="#f3c58a" stroke="#e0a35e" stroke-width="1.1" ${st}/><path d="M16 10.2l.9-3.2 1.8 2.6" fill="#d98b44" stroke="#a8612a" stroke-width="1.1" ${st}/><path d="M3 11h18l-2 9.5H5z" fill="#c98a52"/><path d="M3.6 14h16.8M4.3 17.2h15.4" stroke="#8a5a3a" stroke-width="1.1"/><path d="M8 11v9.5M12 11v9.5M16 11v9.5" stroke="#e0b37e" stroke-width="1" stroke-dasharray="1.6 1.2"/><rect x="2.4" y="9.6" width="19.2" height="2.4" rx="1.2" fill="#a8612a"/></svg>`;
+    case 'lap': return `${o}<rect x="3" y="8" width="18" height="11" rx="4" fill="#e0567a"/><rect x="5.2" y="10.2" width="13.6" height="6.6" rx="2.6" fill="none" stroke="#f6b3c6" stroke-dasharray="1.4 1.2"/><path d="M3.4 8.4 1.8 6.8M20.6 8.4l1.6-1.6M3.4 18.6l-1.6 1.6M20.6 18.6l1.6 1.6" stroke="#f2c443" stroke-width="1.6" ${st}/><path d="M13.4 3.2a2.6 2.6 0 1 0 2.2 3.8 2 2 0 0 1-2.2-3.8z" fill="#f2c443"/></svg>`;
+    case 'swift': return `${o}<path d="M12 3v18" stroke="#8a5a3a" stroke-width="1.8" ${st}/><path d="M12 9 4 5.5M12 9l8-3.5M12 9 5 13M12 9l7 4" stroke="#c98a52" stroke-width="1.4" ${st}/><path d="M4 5.5q-1.5 4 1 7.5M20 5.5q1.5 4-1 7.5" stroke="#4fb0a5" stroke-width="2.4" fill="none" ${st}/><path d="M9 21h6" stroke="#8a5a3a" stroke-width="2.2" ${st}/><circle cx="12" cy="9" r="1.6" fill="#e0567a"/></svg>`;
+    default: return `${o}<circle cx="12" cy="12" r="8" fill="#f2c443"/></svg>`;
   }
 }
 
@@ -127,8 +167,6 @@ function titleArt() {
   </svg>`;
 }
 
-const LAYER_W = LAYERS.map((L) => Math.log10(L.length));
-const LAYER_SUM = LAYER_W.reduce((a, b) => a + b, 0);
 
 export class UI {
   // ctx: { game: () => Game, state, settings }
@@ -144,9 +182,15 @@ export class UI {
   get st() { return this.ctx.state; }
 
   // ---------- build once ----------
+  // Five equal segments, one per layer, in this world's colors (rebuilt after a reknit or a load).
   buildProgress() {
-    $('progress').innerHTML = LAYERS.map((L, i) => `<div class="seg" data-seg="${i}" style="flex:${LAYER_W[i] / LAYER_SUM};--c1:${L.colors[0]};--c2:${L.colors[1]};--c3:${L.colors[2]}"><i></i></div>`).join('');
+    const g = this.g;
+    $('progress').innerHTML = LAYERS.map((_, i) => {
+      const L = g.layerInfo(i);
+      return `<div class="seg" data-seg="${i}" style="--c1:${L.colors[0]};--c2:${L.colors[1]};--c3:${L.colors[2]}"><i></i></div>`;
+    }).join('');
     this.segEls = [...$('progress').children];
+    this.progWorld = g.world;
   }
   buildShop() {
     const rows = CATS.map((c) => `<div class="cat" data-row="${c.id}" hidden>
@@ -156,13 +200,16 @@ export class UI {
         <button class="btn b1" data-cat="${c.id}" data-n="1">${YARN}<span></span></button>
         <button class="btn bn cream" data-cat="${c.id}" data-n="10">x10</button>
         <button class="btn bm cream" data-cat="${c.id}" data-n="max">max</button>
-      </div></div>`).join('');
+      </div>
+      <div class="cat-best"><span class="best-tag" hidden data-tip="<h4>Best value</h4>Pays for itself fastest right now.">best value</span></div>
+      <div class="cat-ms"><i class="ms-bar"><i></i></i><span class="ms-txt"></span></div></div>`).join('');
     $('shop').innerHTML = `${rows}<div class="cat mystery" id="mystery" hidden><div class="cat-ico"></div>
       <div class="cat-top"><span class="cat-name">? ? ?</span></div><div class="myst-hint"><span class="myst-bar"><i></i></span><span class="myst-cost"></span></div></div>`;
     this.catEls = Object.fromEntries(CATS.map((c) => {
       const el = document.querySelector(`[data-row="${c.id}"]`);
       return [c.id, {
-        el, rate: el.querySelector('.cat-rate'), own: el.querySelector('.cat-own'),
+        el, rate: el.querySelector('.cat-rate'), own: el.querySelector('.cat-own'), best: el.querySelector('.best-tag'),
+        ms: el.querySelector('.cat-ms'), msBar: el.querySelector('.ms-bar i'), msTxt: el.querySelector('.ms-txt'),
         b1: el.querySelector('[data-n="1"]'), b1t: el.querySelector('[data-n="1"] span'), b10: el.querySelector('[data-n="10"]'), bm: el.querySelector('[data-n="max"]'),
       }];
     }));
@@ -171,26 +218,47 @@ export class UI {
   }
 
   // Forget cached view state (after a reknit or a load) so everything redraws.
-  reset() { this.projKey = null; this.ownedKey = null; this.projNodes = null; $('projects').innerHTML = ''; this.prev = {}; for (const c of CATS) this.catEls[c.id].seen = undefined; }
+  reset() {
+    this.projKey = null; this.ownedKey = null; this.projNodes = null; $('projects').innerHTML = ''; this.prev = {};
+    this.paceT = undefined; this.buildProgress();
+    for (const c of CATS) this.catEls[c.id].seen = undefined;
+  }
 
   // ---------- refresh (about ten times a second) ----------
   refresh() {
     const g = this.g; const st = this.st;
-    // top bar
+    if (this.progWorld !== g.world) this.buildProgress();
+    // top bar: what you actually earn (cats + winding), and the cats alone below it
     setText($('yarn'), fmt(g.yarn));
-    setText($('yarnRate'), `${fmt(g.yarnRate())}/s`);
-    setText($('metersRate'), `Yarn/s · ${fmtMeters(g.rate())}/s`);
+    setText($('yarnRate'), `${fmt(g.flow)}/s`);
+    setText($('metersRate'), `cats ${fmt(g.yarnRate())}/s`);
+    setTip($('rateStat'), `<h4>Yarn per second</h4>What you are earning right now: your cats plus your winding.<div class="row"><span>Cats alone</span><b>${fmt(g.yarnRate())} Yarn/s</b></div><div class="row"><span>One turn now</span><b>+${fmt(g.metersPerTurn() * g.yarnPerMeter())} Yarn</b></div><div class="row"><span>At full momentum</span><b>+${fmt(fullTurnYarn(g))} Yarn</b></div><div class="row"><span>Best on this world</span><b>${fmt(g.bestFlow)}/s</b></div>`);
     this.refreshProgress();
-    // stage overlays
-    setText($('worldPill'), `World ${g.world + 1}${g.world ? ` · cats x${fmt(g.worldBonus())}` : ''}`);
-    const fp = $('frenzyPill'); setHidden(fp, !(g.frenzy > 0));
-    if (g.frenzy > 0) setText(fp, `Frenzy x${fmt(RULES.frenzyMult * g.knotRewardMult())} · ${Math.ceil(g.frenzy)}s`);
-    setHidden($('knotPill'), !g.knot);
+    this.refreshStage();
     this.refreshMomentum();
     setClass($('hint'), 'gone', st.windTurns >= 3 || g.turns >= 3 || st.phase !== 'play' || g.done || !!g.knot || g.frenzy > 0);
     this.refreshShop();
     this.refreshProjects();
     this.refreshStats();
+  }
+
+  // The stage badges: world, knot (with its worth and a countdown) and frenzy.
+  refreshStage() {
+    const g = this.g; const w = g.worldInfo();
+    setText($('worldPill'), `World ${g.world + 1} · ${w.name}`);
+    setTip($('worldPill'), `<h4>World ${g.world + 1} · ${w.name}</h4>${w.ruleText || 'Home. No special rule here.'}${this.heirloomRows()}`);
+    const fp = $('frenzyPill'); setHidden(fp, !(g.frenzy > 0));
+    if (g.frenzy > 0) setHTML(fp, `Frenzy!<span class="fz-long"> cats</span> x${fmt(g.frenzyMult())} · ${Math.ceil(g.frenzy)} s`);
+    const kp = $('knotPill'); const k = g.knot && !g.done ? g.knot : null;
+    setHidden(kp, !k);
+    if (!k) return;
+    const words = knotWords(g); const warn = k.life <= RULES.knotWarn;
+    setText($('knotHead'), words.head);
+    setText($('knotSub'), warn ? `${Math.max(1, Math.ceil(k.life))} s left! click to untie` : `${words.sub} · click`);
+    setClass(kp, 'gold', k.kind === 'frenzy');
+    setClass(kp, 'warn', warn);
+    kp.style.setProperty('--life', `${Math.max(0, Math.min(1, k.life / RULES.knotLife)) * 360}deg`);
+    setTip(kp, `<h4>${k.kind === 'frenzy' ? 'Golden knot' : 'Knot'}</h4>Click it here or on the ball, or wind across it. ${k.kind === 'frenzy' ? 'Your cats pull much harder for a while: wind as fast as you can.' : 'It pays a bundle of yarn right away.'}`);
   }
 
   refreshMomentum() {
@@ -200,37 +268,59 @@ export class UI {
     setClass($('momentum'), 'hot', g.momentum > 0.6);
   }
 
+  // Meters per second at the current pace (cats + winding, smoothed over about 3 s of game time).
+  pace() {
+    const g = this.g; const mps = g.done ? 0 : g.flow / g.yarnPerMeter();
+    if (this.paceT === undefined || g.time < this.paceT) this.paceV = mps;
+    else this.paceV += (mps - this.paceV) * Math.min(1, (g.time - this.paceT) / 3);
+    this.paceT = g.time;
+    return this.paceV;
+  }
+
   refreshProgress() {
-    const g = this.g;
-    const lp = g.layerProgress();
-    setText($('layerName'), g.done ? 'World unwound!' : LAYERS[g.layer].name);
-    setText($('layerPct'), g.done ? '' : `${(lp * 100).toFixed(lp < 0.1 ? 1 : 0)}%`);
+    const g = this.g; const n = LAYERS.length;
+    const lp = g.layerProgress(); const L = g.layerInfo(g.layer);
+    setText($('layerName'), g.done ? 'World unwound!' : L.name);
+    setText($('layerOf'), g.done ? `World ${g.world + 1}` : `Layer ${g.layer + 1} of ${n}`);
+    setText($('layerPct'), g.done ? '' : pct(lp));
+    const pace = this.pace();
+    let left;
+    if (g.done) left = `World ${g.world + 1} done. Knit the next one!`;
+    else {
+      const to = g.layer < n - 1 ? g.layerInfo(g.layer + 1).name : 'the core';
+      const eta = pace > 0 ? g.layerLeft() / pace : Infinity;
+      left = `${fmtMeters(g.layerLeft())} to ${to}${eta < 3600 ? ` · about ${fmtTime(Math.max(1, eta))} at this pace` : ''}`;
+    }
+    setText($('worldLeft'), left);
     const wp = g.worldProgress();
-    setText($('worldLeft'), g.done ? `World ${g.world + 1} done` : `${fmtMeters(g.remaining())} to the core`);
-    $('progress').setAttribute('aria-valuenow', (wp * 100).toFixed(1));
+    const worldLine = `<div class="row"><span>World ${g.world + 1}</span><b>${pct(wp)} unwound</b></div><div class="row"><span>Left</span><b>${fmtMeters(g.remaining())}</b></div>`;
+    setTip($('worldBox'), `<h4>World ${g.world + 1} · ${g.worldInfo().name}</h4>Five layers, outside in. The bar shows one strip per layer.${worldLine}`);
+    $('progress').setAttribute('aria-valuenow', (wp * 100).toFixed(2));
     this.segEls.forEach((el, i) => {
       const p = g.done || i < g.layer ? 1 : i === g.layer ? lp : 0;
       const w = `${(p * 100).toFixed(2)}%`;
       if (el._w !== w) { el._w = w; el.firstChild.style.width = w; el.style.setProperty('--p', w); }
       setClass(el, 'reached', i <= g.layer || g.done);
       setClass(el, 'cur', i === g.layer && !g.done);
-      const Ld = LAYERS[i];
-      setTip(el, `<h4>${Ld.name}</h4><span class="q">${Ld.note}</span><div class="row"><span>Pays</span><b>${Ld.value} Yarn / m</b></div><div class="row"><span>Length</span><b>${fmtMeters(g.layerLength(i))}</b></div>${i === g.layer && !g.done ? `<div class="row"><span>Unwound</span><b>${(p * 100).toFixed(1)}%</b></div>` : i < g.layer || g.done ? '<div class="row"><span>Done</span><b>✓</b></div>' : ''}`);
+      const Ld = g.layerInfo(i);
+      const state = i === g.layer && !g.done ? `<div class="row"><span>Unwound</span><b>${pct(p)}</b></div><div class="row"><span>Left in it</span><b>${fmtMeters(g.layerLeft())}</b></div>` : i < g.layer || g.done ? '<div class="row"><span>Done</span><b>✓</b></div>' : '';
+      setTip(el, `<h4>Layer ${i + 1}: ${Ld.name}</h4><span class="q">${Ld.note}</span><div class="row"><span>Pays</span><b>${Ld.value} Yarn / m</b></div><div class="row"><span>Length</span><b>${fmtMeters(g.layerLength(i))}</b></div>${state}<hr>${worldLine}`);
     });
   }
 
   refreshShop() {
     const g = this.g; const total = g.rate(true) || 1; let firstHidden = null;
-    let cats = 0;
+    let count = 0; const best = g.done ? null : g.bestCat();
     for (const c of CATS) {
       const e = this.catEls[c.id]; const seen = !!g.seen[c.id]; const n = g.cats[c.id];
-      cats += n;
+      count += n;
       if (e.seen === false && seen) replay(e.el, 'new');
       e.seen = seen;
       setHidden(e.el, !seen);
       if (!seen) { if (!firstHidden) firstHidden = c; continue; }
       const c1 = g.catCost(c.id, 1); const c10 = g.catCost(c.id, 10); const mx = g.maxBuy(c.id);
-      setText(e.rate, `${fmt(g.catRate(c.id))} m/s`);
+      const each = g.catYarnRate(c.id);
+      setText(e.rate, `${fmt(each)} Yarn/s`);
       setText(e.own, `${n}`);
       setClass(e.own, 'zero', n === 0);
       if (e.n !== undefined && n > e.n) { replay(e.own, 'bump'); replay(e.el, 'owned-bump'); }
@@ -240,37 +330,74 @@ export class UI {
       setDisabled(e.b10, g.done || g.yarn < c10);
       setDisabled(e.bm, g.done || mx < 1);
       setClass(e.el, 'can', !g.done && g.yarn >= c1);
-      setTip(e.b1, `<h4>Adopt a ${c.name}</h4><div class="row"><span>Cost</span><b>${fmt(c1)} Yarn</b></div><div class="row"><span>Adds</span><b>${fmt(g.catRate(c.id))} m/s</b></div>`);
-      setTip(e.b10, `<h4>Adopt 10 ${catPlural(c)}</h4><div class="row"><span>Cost</span><b>${fmt(c10)} Yarn</b></div>${g.yarn < c10 ? `<div class="warn">${fmt(c10 - g.yarn)} Yarn short</div>` : ''}`);
-      setTip(e.bm, mx > 0 ? `<h4>Adopt ${mx} ${mx === 1 ? c.name : catPlural(c)}</h4><div class="row"><span>Cost</span><b>${fmt(g.catCost(c.id, mx))} Yarn</b></div>` : `<h4>Adopt as many as you can</h4>You can't afford one yet.`);
+      setHidden(e.best, best !== c.id);
+      setClass(e.el, 'best', best === c.id);
+      // milestone: every kind doubles at 10, 25, 50 ...
+      const next = g.nextMilestone(n); const prevM = this.prevMilestone(g, n);
+      setText(e.msTxt, `x2 at ${fmt(next)} · ${fmt(n)}/${fmt(next)}`);
+      e.msBar.style.width = `${(Math.min(1, (n - prevM) / Math.max(1, next - prevM)) * 100).toFixed(1)}%`;
+      const msTip = `<h4>Double at ${fmt(next)}</h4>Every kind of cat pulls 2x at ${RULES.milestones.join(', ')} and then every 100 more.<div class="row"><span>${catPlural(c)} doubled</span><b>${g.milestones(n)} ${plural(g.milestones(n), 'time')}</b></div><div class="row"><span>Next</span><b>${fmt(next - n)} more</b></div>`;
+      setTip(e.ms, msTip);
+      setTip(e.b1, `<h4>Adopt a ${c.name}</h4><div class="row"><span>Cost</span><b>${fmt(c1)} Yarn</b></div><div class="row"><span>Adds</span><b>${fmt(g.catGain(c.id, 1))} Yarn/s</b></div>${best === c.id ? '<p class="q">Best value: pays for itself fastest right now.</p>' : ''}`);
+      setTip(e.b10, `<h4>Adopt 10 ${catPlural(c)}</h4><div class="row"><span>Cost</span><b>${fmt(c10)} Yarn</b></div><div class="row"><span>Adds</span><b>${fmt(g.catGain(c.id, 10))} Yarn/s</b></div>${g.yarn < c10 ? `<div class="warn">${fmt(c10 - g.yarn)} Yarn short</div>` : ''}`);
+      setTip(e.bm, mx > 0 ? `<h4>Adopt ${cats(c, mx)}</h4><div class="row"><span>Cost</span><b>${fmt(g.catCost(c.id, mx))} Yarn</b></div><div class="row"><span>Adds</span><b>${fmt(g.catGain(c.id, mx))} Yarn/s</b></div>` : '<h4>Adopt as many as you can</h4>You can\'t afford one yet.');
       const share = n ? (n * g.catRate(c.id)) / total : 0;
-      setTip(e.el, `<h4>${c.name}</h4><span class="q">${c.blurb}</span><div class="row"><span>Each pulls</span><b>${fmtMeters(g.catRate(c.id))}/s</b></div><div class="row"><span>${n} owned pull</span><b>${fmtMeters(n * g.catRate(c.id))}/s</b></div><div class="row"><span>Share of the cats' pull</span><b>${(share * 100).toFixed(share < 0.1 ? 1 : 0)}%</b></div>`);
+      setTip(e.el, `<h4>${c.name}</h4><span class="q">${c.blurb}</span><div class="row"><span>Each pulls</span><b>${fmt(each)} Yarn/s</b></div><div class="row"><span>${cats(c, n)} pull</span><b>${fmt(n * each)} Yarn/s</b></div><div class="row"><span>Share of the cats' pull</span><b>${(share * 100).toFixed(share < 0.1 ? 1 : 0)}%</b></div>`);
     }
-    setText($('catCount'), `${cats} ${plural(cats, 'cat')}`);
+    setText($('catCount'), `${count} ${plural(count, 'cat')}`);
     const my = this.mystery; setHidden(my, !firstHidden);
     if (firstHidden) {
       if (my._id !== firstHidden.id) { my._id = firstHidden.id; my.querySelector('.cat-ico').innerHTML = catSVG(firstHidden, true); }
-      const need = firstHidden.cost * 0.4; const p = Math.min(1, g.worldYarn / need);
+      const cost = firstHidden.cost * g.costMult(); const need = cost * 0.4; const p = Math.min(1, g.worldYarn / need);
       my.querySelector('.myst-bar i').style.width = `${(p * 100).toFixed(1)}%`;
-      setHTML(my.querySelector('.myst-cost'), `${YARN}~${fmt(firstHidden.cost)}`);
-      setTip(my, `<h4>Someone is watching the yarn…</h4>A new cat shows up once you have earned <b>${fmt(need)}</b> Yarn on this world (${Math.floor(p * 100)}%). It costs about <b>${fmt(firstHidden.cost)}</b>.`);
+      setHTML(my.querySelector('.myst-cost'), `${YARN}~${fmt(cost)}`);
+      setTip(my, `<h4>Someone is watching the yarn…</h4>A new cat shows up once you have earned <b>${fmt(need)}</b> Yarn on this world (${Math.floor(p * 100)}%). It costs about <b>${fmt(cost)}</b>.`);
     }
   }
+  prevMilestone(g, n) {
+    let p = 0; for (const m of RULES.milestones) if (n >= m) p = m;
+    const last = RULES.milestones[RULES.milestones.length - 1];
+    if (n >= last) p = last + 100 * Math.floor((n - last) / 100);
+    return p;
+  }
 
-  // The project list: affordable-or-next available ones (cheapest first), then a couple of locked ones.
+  // The project list: affordable-or-next available ones (cheapest first), then the locked ones
+  // that are close (their cat is in the shop, or their layer is the next one).
   projectList() {
     const g = this.g;
     const avail = g.shopProjects();
-    const can = avail.filter((p) => g.yarn >= p.cost).length;
+    const can = avail.filter((p) => g.yarn >= g.projectCost(p)).length;
     const show = avail.slice(0, Math.max(6, can + 2));
-    const locked = PROJECTS.filter((p) => !g.has(p.id) && !g.needMet(p) && (!p.need?.cat || g.seen[p.need.cat])).slice(0, 2);
+    const closed = PROJECTS.filter((p) => !g.has(p.id) && !g.needMet(p));
+    const byCat = closed.filter((p) => p.need?.cat && g.seen[p.need.cat]).slice(0, 2);
+    const byLayer = closed.filter((p) => p.need?.layer !== undefined && p.need.layer <= g.layer + 1).slice(0, 2);
+    const locked = [...byCat, ...byLayer];
     return { show, locked };
   }
-  needText(p) {
+  needText(p, short = false) {
     const g = this.g;
-    if (p.need?.cat) { const c = CAT_BY_ID[p.need.cat]; return `Own ${p.need.n} ${p.need.n === 1 ? c.name : catPlural(c)} · ${g.cats[c.id]}/${p.need.n}`; }
-    if (p.need?.layer !== undefined) return `Reach ${LAYERS[p.need.layer].name}`;
+    if (p.need?.cat) { const c = CAT_BY_ID[p.need.cat]; return short ? `${cats(c, p.need.n)} (${g.cats[c.id]}/${p.need.n})` : `Own ${cats(c, p.need.n)} · ${g.cats[c.id]}/${p.need.n}`; }
+    if (p.need?.layer !== undefined) return `${short ? '' : 'Reach '}${g.layerInfo(p.need.layer).name}${short ? ' (reach it first)' : ''}`;
     return '';
+  }
+  // The toast a click on a locked project shows.
+  lockedToast(id) {
+    const p = PROJECT_BY_ID[id]; if (!p) return;
+    this.toast(`<b>${p.name} is locked.</b> Needs ${this.needText(p, true)}`, '', LOCK, `lock-${id}`, 0.6);
+  }
+  // What a project would add right now, as a tooltip row (or '').
+  projGain(p) {
+    const g = this.g; const e = p.effect; const ypm = g.yarnPerMeter(); let add = 0;
+    if (e.kind === 'cat') add = g.cats[e.cat] * g.catYarnRate(e.cat) * (e.x - 1);
+    else if (e.kind === 'allCats') add = g.rate(true) * ypm * (e.x - 1);
+    else if (e.kind === 'value') add = g.rate(true) * ypm * (e.x - 1);
+    let s = add > 0 ? `<div class="row"><span>Adds now</span><b>+${fmt(add)} Yarn/s</b></div>` : '';
+    const extra = e.kind === 'wind' ? { wind: e.x } : e.kind === 'windFromRate' ? { pct: e.pct } : e.kind === 'momentum' ? { add: e.add } : null;
+    if (extra || e.kind === 'value') {
+      const before = fullTurnYarn(g); const after = extra ? fullTurnYarn(g, extra) : before * e.x;
+      s += `<div class="row"><span>One turn now</span><b>+${fmt(before)} Yarn</b></div><div class="row"><span>With it</span><b>+${fmt(after)} Yarn</b></div><p class="q">One full turn at full momentum.</p>`;
+    }
+    return s;
   }
   refreshProjects() {
     const g = this.g; const { show, locked } = this.projectList();
@@ -287,7 +414,7 @@ export class UI {
           el = document.createElement(avail ? 'button' : 'div');
           el.className = `proj${avail ? '' : ' locked'}${first ? '' : ' new'}`;
           el.dataset[avail ? 'project' : 'locked'] = p.id;
-          el.innerHTML = `<span class="p-ico">${projSVG(p)}</span><span class="p-body"><span class="p-name">${p.name}</span>${avail ? `<span class="p-desc">${p.desc}</span>` : `<span class="p-need">${LOCK}<span></span></span>`}</span><span class="p-cost">${YARN}${fmt(p.cost)}</span>`;
+          el.innerHTML = `<span class="p-ico">${projSVG(p)}${avail ? '' : `<span class="p-lock">${LOCK}</span>`}</span><span class="p-body"><span class="p-name">${p.name}</span><span class="p-desc">${p.desc}</span></span><span class="p-cost">${YARN}<span></span></span>${avail ? '' : `<span class="p-need">${LOCK}<span></span></span>`}`;
         }
         next.set(k, el);
       }
@@ -301,13 +428,16 @@ export class UI {
       this.lockEls = locked.map((p) => ({ p, el: next.get(`L${p.id}`) }));
     }
     for (const { p, el } of this.projEls) {
-      const ok = g.canBuyProject(p.id);
+      const ok = g.canBuyProject(p.id); const cost = g.projectCost(p);
       setDisabled(el, !ok);
-      setTip(el, `<h4>${p.name}</h4>${p.desc}${p.wear ? `<p class="q">Your ${catPlural(CAT_BY_ID[p.wear])} will wear it.</p>` : ''}<div class="row"><span>Cost</span><b>${fmt(p.cost)} Yarn</b></div>${ok ? '' : `<div class="warn">${fmt(p.cost - g.yarn)} Yarn short</div>`}`);
+      setText(el.querySelector('.p-cost span'), fmt(cost));
+      setTip(el, `<h4>${p.name}</h4>${p.desc}${p.wear ? `<p class="q">Your ${catPlural(CAT_BY_ID[p.wear])} will wear it.</p>` : ''}<div class="row"><span>Cost</span><b>${fmt(cost)} Yarn</b></div>${this.projGain(p)}${ok ? '' : `<div class="warn">${fmt(cost - g.yarn)} Yarn short</div>`}`);
     }
     for (const { p, el } of this.lockEls) {
+      const cost = g.projectCost(p);
+      setText(el.querySelector('.p-cost span'), fmt(cost));
       setText(el.querySelector('.p-need span'), this.needText(p));
-      setTip(el, `<h4>${p.name}</h4>${p.desc}<p class="warn">${this.needText(p)}</p>`);
+      setTip(el, `<h4>${p.name}</h4>${p.desc}<div class="row"><span>Cost</span><b>${fmt(cost)} Yarn</b></div><p class="warn">Locked: ${this.needText(p)}</p>`);
     }
     // owned strip
     const okey = g.projects.join(',');
@@ -315,30 +445,41 @@ export class UI {
       const grew = this.ownedKey !== null && g.projects.length > this.ownedKey.split(',').filter(Boolean).length;
       $('badges').innerHTML = g.projects.map((id, i) => {
         const p = PROJECT_BY_ID[id];
-        return `<span class="badge${grew && i === g.projects.length - 1 ? ' new' : ''}" data-tip="<h4>${p.name}</h4>${p.desc.replace(/"/g, '&quot;')}">${projSVG(p)}</span>`;
+        return `<span class="badge${grew && i === g.projects.length - 1 ? ' new' : ''}" data-tip="<h4>${p.name}</h4>${esc(p.desc)}">${projSVG(p)}</span>`;
       }).join('');
       setHidden($('owned'), g.projects.length === 0);
       this.ownedKey = okey;
     }
   }
 
+  // Owned heirlooms as tooltip rows.
+  heirloomRows() {
+    const g = this.g; const own = HEIRLOOMS.filter((h) => g.heirloom(h.id));
+    if (!own.length) return '';
+    return `<hr><b>Heirlooms</b>${own.map((h) => `<div class="row"><span>${h.name}${g.heirloom(h.id) > 1 ? ` x${g.heirloom(h.id)}` : ''}</span><b>${h.desc}</b></div>`).join('')}`;
+  }
   refreshStats() {
-    const g = this.g; let cats = 0; for (const c of CATS) cats += g.cats[c.id];
+    const g = this.g; let n = 0; for (const c of CATS) n += g.cats[c.id];
+    const off = g.offline();
     const rows = [
-      ['Time this world', fmtTime(g.worldTime)], ['Cats', fmt(cats)],
+      ['Time this world', fmtTime(g.worldTime)], ['Cats', fmt(n)],
       ['Knots untied', fmt(g.knotsUntied)], ['Turns wound', fmt(Math.floor(g.turns))],
-      ['Best pull', `${fmtMeters(g.bestRate)}/s`], ['Worlds unwound', fmt(g.world)],
+      ['Best Yarn/s', fmt(g.bestFlow)], ['Worlds unwound', fmt(g.world)],
     ];
-    const key = rows.map((r) => r[1]).join('|');
+    const heir = HEIRLOOMS.filter((h) => g.heirloom(h.id));
+    const away = `cats pull at ${Math.round(off.pct * 100)}% for up to ${fmt(off.hours)} h`;
+    const key = `${rows.map((r) => r[1]).join('|')}|${away}|${heir.map((h) => `${h.id}${g.heirloom(h.id)}`).join(',')}`;
     if (key === this.prev.stats) return;
     this.prev.stats = key;
-    setHTML($('stats'), rows.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join(''));
+    const awayTip = `<h4>Away</h4>While you are away your cats keep pulling at ${Math.round(off.pct * 100)}% for up to ${hrs(off.hours)}.${off.pct < 1 || off.hours < 12 ? ' The Knitted Cat Bed and the Heated Blanket raise this.' : ''}`;
+    const heirHTML = heir.length ? `<div class="wide heir-row"><dt>Heirlooms</dt><dd class="heir-badges">${heir.map((h) => `<span class="hbadge" data-tip="<h4>${esc(h.name)}${g.heirloom(h.id) > 1 ? ` x${g.heirloom(h.id)}` : ''}</h4>${esc(h.desc)}<p class=&quot;q&quot;>Kept for good.</p>">${heirSVG(h.id)}${g.heirloom(h.id) > 1 ? `<i>${g.heirloom(h.id)}</i>` : ''}</span>`).join('')}</dd></div>` : '';
+    setHTML($('stats'), `${rows.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}<div class="wide" data-tip="${esc(awayTip)}"><dt>Away</dt><dd class="away-dd">${away}</dd></div>${heirHTML}`);
   }
 
   // ---------- events from the game ----------
   handle(events) {
     if (!events.length) return;
-    const g = this.g; let layer = -1; let done = null;
+    const g = this.g; let layer = -1; let done = null; let reknit = false;
     for (const e of events) {
       switch (e.type) {
         case 'reveal': { const c = CAT_BY_ID[e.id]; if (c.id !== 'kitten') this.toast(`<b>A ${c.name} wandered in!</b> ${c.blurb}`, 'teal', catSVG(c)); break; }
@@ -347,24 +488,36 @@ export class UI {
           this.toast(`<b>Knitted: ${p.name}</b> ${p.wear ? `Your ${catPlural(CAT_BY_ID[p.wear])} put it on.` : p.desc}`, 'rasp', projSVG(p));
           break;
         }
+        case 'milestone': { const c = CAT_BY_ID[e.id]; this.toast(`<b>${catPlural(c)} pull ${fmt(e.x)}x!</b> (${cats(c, e.count)})`, 'gold', catSVG(c), `ms-${e.id}`, 0.3); break; }
         case 'untie':
-          if (e.kind === 'frenzy') this.toast(`<b>Frenzy!</b> Your cats pull <em>x${fmt(e.mult)}</em> for ${e.seconds}s`, 'rasp', '<svg viewBox="0 0 24 24"><use href="#iKnot"/></svg>');
+          if (e.kind === 'frenzy') this.toast(`<b>Frenzy!</b> Your cats pull <em>x${fmt(e.mult)}</em> for ${fmt(e.seconds)} s. Wind hard!`, 'rasp', KNOT);
           else { this.toast(`<b>Yarn bundle!</b> <em>+${fmt(e.yarn)}</em> Yarn`, 'gold', '<svg viewBox="0 0 24 24"><use href="#iYarn"/></svg>'); replay($('yarn'), 'bump'); }
           break;
-        case 'frenzyEnd': this.toast('<b>Frenzy over.</b> The cats need a little nap.', '', '<svg viewBox="0 0 24 24"><use href="#iKnot"/></svg>', 'frenzyEnd', 5); break;
-        case 'knotGone': this.toast('The knot slipped back into the ball.', '', '<svg viewBox="0 0 24 24"><use href="#iKnot"/></svg>', 'knotGone', 20); break;
+        case 'frenzyEnd': this.toast('<b>Frenzy over.</b> The cats need a little nap.', '', KNOT, 'frenzyEnd', 5); break;
+        case 'knotGone': this.toast('The knot slipped back into the ball.', '', KNOT, 'knotGone', 20); break;
         case 'layer': layer = e.index; break;
         case 'worldDone': done = e; break;
-        case 'reknit': this.reset(); this.toast(`<b>World ${e.world + 1}</b> is knitted. Cats and winding x${fmt(g.worldBonus())} for good!`, 'teal', '<svg viewBox="0 0 24 24"><use href="#iYarn"/></svg>'); break;
+        case 'heirloom': { const h = HEIRLOOM_BY_ID[e.id]; this.toast(`<b>Kept: ${h.name}${e.level > 1 ? ` x${e.level}` : ''}</b> ${h.desc}`, 'teal', heirSVG(h.id)); break; }
+        case 'reknit': {
+          reknit = true; this.reset(); const w = g.worldInfo();
+          this.toast(`<b>World ${e.world + 1} · ${w.name}</b> ${w.ruleText || 'A brand new planet.'}`, 'teal', '<svg viewBox="0 0 24 24"><use href="#iYarn"/></svg>');
+          break;
+        }
         default:
       }
     }
-    if (layer >= 0) replay($('progress'), 'wiggle');
+    if (layer >= 0) { replay($('progress'), 'wiggle'); this.layerBanner(layer); }
     if (done) this.showDone(done);
-    else if (layer >= 0) {
-      if (!this.st.modal || this.st.modal === 'layer') this.showLayer(layer);
-      else this.toast(`<b>New layer: ${LAYERS[layer].name}</b> Each meter pays ${fmt(g.yarnPerMeter())} Yarn now.`, 'gold');
-    }
+    else if (reknit && g.pendingPicks > 0 && (!this.st.modal || this.st.modal === 'done')) this.showHeirloom();
+  }
+
+  // A new layer: a big banner over the stage that never takes input, plus a toast.
+  layerBanner(i) {
+    const g = this.g; const L = g.layerInfo(i); const el = $('layerBanner');
+    el.style.setProperty('--c1', L.colors[0]); el.style.setProperty('--c2', L.colors[1]); el.style.setProperty('--c3', L.colors[2]);
+    el.innerHTML = `<div class="lb-ball"></div><div class="lb-txt"><div class="kicker">layer ${i + 1} of ${LAYERS.length} · ${L.fiber}</div><h2>${L.name}</h2><p class="q">${L.note}</p><p>Every meter now pays <b>${fmt(g.yarnPerMeter())} Yarn</b></p></div>`;
+    el.hidden = false; replay(el, 'show');
+    clearTimeout(this.bannerT); this.bannerT = setTimeout(() => { el.hidden = true; el.classList.remove('show'); }, 3600);
   }
 
   // ---------- toasts, saved tick ----------
@@ -373,7 +526,7 @@ export class UI {
     if (key && throttle && this.lastToast[key] && now - this.lastToast[key] < throttle) return;
     if (key) this.lastToast[key] = now;
     const box = $('toasts');
-    while (box.children.length >= 3) box.firstChild.remove();
+    while (box.children.length >= 2) box.firstChild.remove();
     const t = document.createElement('div');
     t.className = `toast ${cls}`;
     t.innerHTML = `${ico ? `<span class="t-ico">${ico}</span>` : ''}<span>${html}</span>`;
@@ -422,49 +575,65 @@ export class UI {
   closeModal() { this.st.modal = null; $('modal').classList.remove('on'); }
 
   showTitle() {
+    const off = this.g.offline();
     this.modal('title', `${titleArt()}
       <h1><span>Unwind</span>the World</h1>
       <div class="tagline">The world is a ball of yarn. You have one kitten.</div>
       <ol class="how">
-        <li><b>1</b><span>Drag circles on the world to <em>wind</em> yarn off it. Keep going to build momentum.</span></li>
+        <li><b>1</b><span>Drag <em>big circles</em> around the world to wind yarn off it. Keep going to build momentum.</span></li>
         <li><b>2</b><span>Spend Yarn on <em>cats</em> that pull on their own, and on knitting projects.</span></li>
-        <li><b>3</b><span>Click the <em>knots</em> that turn up. Unwind all five layers to the golden core.</span></li>
+        <li><b>3</b><span>Untie the <em>knots</em> that turn up: a minute of your cats, or a frenzy. Unwind all five layers.</span></li>
       </ol>
       <div class="modal-btns"><button class="btn rasp big" data-act="start">Start unwinding</button></div>
-      <div class="small-note">Sound on! Space tugs, M mutes. Your progress saves on this device.</div>`, 'title-card');
+      <div class="small-note">Sound on! Space tugs, M mutes. Progress saves on this device, and while you are away your cats keep pulling at ${Math.round(off.pct * 100)}% for up to ${hrs(off.hours)}.</div>`, 'title-card');
   }
 
   showAway(a) {
-    const g = this.g; const off = g.offline();
-    const cap = a.capped ? `<p class="small-note">Your cats napped after ${off.hours} hours${off.hours < 8 ? '. A <b>Knitted Cat Bed</b> keeps them going for 8.' : '.'}</p>`
-      : `<p class="small-note">Away, cats pull at ${Math.round(off.pct * 100)}% for up to ${off.hours} hours.</p>`;
+    const g = this.g; const off = g.offline(); const p = Math.round(off.pct * 100);
+    const raise = off.pct < 1 || off.hours < 12 ? ' (the Knitted Cat Bed and the Heated Blanket raise this)' : '';
+    const note = a.capped ? `<p class="small-note">You were away longer than ${hrs(off.hours)}, so your cats napped after that${raise}.</p>`
+      : `<p class="small-note">Your cats pulled at ${p}% while you were away, up to ${hrs(off.hours)}${raise}.</p>`;
     this.modal('away', `<div class="kicker">welcome back</div><h1>While you were away</h1>
-      <p>your cats unwound <b>${fmtMeters(a.meters)}</b> and earned</p>
+      <p>your cats pulled at <b>${p}%</b> and earned</p>
       <div class="big-num"><svg aria-hidden="true"><use href="#iYarn"/></svg>${fmt(a.yarn)}</div>
-      <div class="facts"><div class="fact"><small>Time away</small><b>${fmtTime(a.away)}</b></div><div class="fact"><small>Paid for</small><b>${fmtTime(a.seconds)}</b></div></div>
-      ${cap}
+      <div class="facts"><div class="fact"><small>Time away</small><b>${fmtTime(a.away)}</b></div><div class="fact"><small>Paid for</small><b>${fmtTime(a.seconds)}</b></div><div class="fact"><small>Away pay</small><b>${p}%</b></div></div>
+      ${note}
       <div class="modal-btns"><button class="btn rasp big" data-act="close">Good kitties</button></div>`, 'away-card');
   }
 
-  showLayer(i) {
-    const L = LAYERS[i]; const g = this.g;
-    this.modal('layer', `<div class="layer-ball" style="--c1:${L.colors[0]};--c2:${L.colors[1]};--c3:${L.colors[2]}"></div>
-      <div class="kicker">layer ${i + 1} of ${LAYERS.length} · ${L.fiber}</div><h1>${L.name}</h1>
-      <p class="q">${L.note}</p>
-      <p>Every meter now pays <b>${fmt(g.yarnPerMeter())} Yarn</b>.</p>
-      <div class="modal-btns"><button class="btn rasp big" data-act="close">Keep pulling!</button></div>`, 'layer-card', true);
-  }
-
   showDone(e) {
-    const g = this.g; let cats = 0; for (const c of CATS) cats += g.cats[c.id];
+    const g = this.g; let n = 0; for (const c of CATS) n += g.cats[c.id];
     const cols = ['#e0567a', '#4fb0a5', '#f2c443', '#7fb55a', '#3f8fc4', '#e2582f'];
     const confetti = Array.from({ length: 26 }, (_, i) => `<i style="left:${(i * 37) % 100}%;background:${cols[i % cols.length]};animation-duration:${3 + (i % 5) * 0.7}s;animation-delay:${-(i % 7) * 0.6}s"></i>`).join('');
+    const nx = g.worldInfo(g.world + 1);
+    const nL = nx.layers?.[0] || LAYERS[0];
     this.modal('done', `<div class="confetti">${confetti}</div>
-      <div class="kicker">world ${e.world + 1} · all five layers</div><h1>The world is unwound!</h1>
-      <p>Nothing left but a very large pile of yarn and some proud cats.</p>
-      <div class="facts"><div class="fact"><small>Time</small><b>${fmtTime(e.time)}</b></div><div class="fact"><small>Cats</small><b>${fmt(cats)}</b></div><div class="fact"><small>Knots untied</small><b>${fmt(g.knotsUntied)}</b></div></div>
-      <p>Knit a new world: it is <b>${RULES.worldGrowth}x longer</b>, your cats and projects start over, and every unwound world makes <b>cats and winding x${RULES.worldBonus}</b> forever.</p>
-      <div class="modal-btns"><button class="btn rasp big" data-act="reknit">Knit a new world</button></div>`, 'done-card');
+      <div class="kicker">world ${e.world + 1} · ${g.worldInfo().name} · all five layers</div><h1>The world is unwound!</h1>
+      <div class="facts"><div class="fact"><small>Time</small><b>${fmtTime(e.time)}</b></div><div class="fact"><small>Cats</small><b>${fmt(n)}</b></div><div class="fact"><small>Knots untied</small><b>${fmt(g.knotsUntied)}</b></div></div>
+      <div class="next-world" style="--c1:${nL.colors[0]};--c2:${nL.colors[1]};--c3:${nL.colors[2]}">
+        <div class="nw-ball"></div>
+        <div class="nw-txt"><div class="kicker">next: world ${g.world + 2}</div><h2>${nx.name}</h2><p class="nw-rule">${nx.ruleText || 'Home again, and bigger.'}</p></div>
+      </div>
+      <ul class="nw-list">
+        <li><b>${RULES.worldGrowth}x bigger</b>, prices <b>${RULES.worldGrowth}x</b></li>
+        <li>cats and winding <b>${RULES.worldBonus}x stronger</b></li>
+        <li>cats and projects start over, <b>you keep one heirloom</b></li>
+      </ul>
+      <div class="modal-btns"><button class="btn rasp big" data-act="reknit">Knit ${nx.name}</button></div>`, 'done-card');
+  }
+
+  // Pick one of the offered heirlooms (state.modal = 'heirloom'; no close button: you must choose).
+  showHeirloom() {
+    const g = this.g;
+    if (!(g.pendingPicks > 0) || !g.heirloomOffer.length) { if (this.st.modal === 'heirloom') this.closeModal(); return false; }
+    const cards = g.heirloomOffer.map((id) => {
+      const h = HEIRLOOM_BY_ID[id]; const lvl = g.heirloom(id);
+      return `<button class="heir" data-heirloom="${id}"><span class="h-ico">${heirSVG(id)}</span><span class="h-name">${h.name}</span><span class="h-desc">${h.desc}</span><span class="h-lvl">${lvl ? `x${lvl} owned · ` : ''}up to x${h.max}</span></button>`;
+    }).join('');
+    this.modal('heirloom', `<div class="kicker">world ${g.world + 1} · ${g.worldInfo().name}${g.pendingPicks > 1 ? ` · ${g.pendingPicks} to pick` : ''}</div><h1>Keep an heirloom</h1>
+      <p>Pick one to keep for good. It stays with you on every world from now on.</p>
+      <div class="heir-grid">${cards}</div>`, 'heir-card');
+    return true;
   }
 
   showSettings(confirm = false) {

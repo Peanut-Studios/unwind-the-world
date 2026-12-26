@@ -29,6 +29,8 @@ Fixed step 1/60 s: `game.step(STEP)`, then `const ev = game.drain()` is passed t
 - `ball()` → `{x, y, r}` the ball's centre and radius in CSS pixels (input uses it to measure winding angles).
 - `knotAt(x, y, game)` → knot id or null (CSS px relative to the canvas). `knotScreen(game)` → `{x, y, r}` or null (for the bot/smoke test).
 - `pointer(x, y)` (optional): wind floaters rise from the pointer for 0.6 s.
+- `setWorld(game)`: called after load and reknit; resets caches, sky and decorations for the current planet (`game.worldInfo()`, `game.layerInfo(i)`). `L(i)` is the cached layer info. `floatSpot()` picks a spot for a floater off the ball's face; `flushYarn(game)` merges small Yarn floaters (at most 3 a second, 8 alive).
+- The knot is drawn on top of everything, blinks in its last `RULES.knotWarn` seconds and shows a pause mark while `game.holdKnots`. `knotAt` accepts a radius of max(34 px, 1.5x the knot).
 - `ball()` moves as the world shrinks (the ball sits on the hill): read it fresh for winding angles. `update()` notices size and DPR changes by itself.
 - `spin(turns)`: the ball turns visibly when wound (main.js calls it with the turns the input produced; cats also turn it slowly on their own).
 - `wind feedback`: the scene draws the momentum ring around the ball from `game.momentum`.
@@ -41,9 +43,9 @@ Fixed step 1/60 s: `game.step(STEP)`, then `const ev = game.drain()` is passed t
 
 ## UI (index.html, css/style.css, ui.js, main.js)
 Selectors the smoke test relies on:
-- `#scene` the stage canvas; `[data-act="start"]` title button; `[data-act="close"]` closes any modal (away earnings, layer card); `[data-act="reknit"]` knit a new world (on the world-done modal); `[data-act="settings"]`, `[data-act="wipe"]`.
+- `#scene` the stage canvas; `[data-act="start"]` title button; `[data-act="close"]` closes any modal (away earnings, settings); `[data-heirloom="<id>"]` picks an heirloom on the heirloom modal (`state.modal === 'heirloom'`, no close button); `[data-act="reknit"]` knit a new world (on the world-done modal); `[data-act="settings"]`, `[data-act="wipe"]`.
 - `[data-cat="<id>"][data-n="1"|"10"|"max"]` buy buttons (`disabled` when not affordable); `[data-project="<id>"]` project buttons (`disabled` when not affordable).
-- `#yarn`, `#yarnRate`, `#progress`; `[data-act="mute"]`, `[data-act="music"]`. Locked projects carry `data-locked` (not `data-project`); unrevealed cat rows are `hidden`.
-- Winding input: press within `ball().r * 1.25 + 24` of the centre, then the angle change around the centre counts as turns (capped at 5 turns per real second, flushed once a frame). A short press (< 0.08 turns, < 450 ms) is a tap; a press on the knot unties it.
+- `#yarn`, `#yarnRate` (total flow, cats plus winding; sub-line cats only), `#progress` (countdown to the next layer); `#knotPill [data-act="untie"]` the knot badge (worth and a warning; click unties); `#layerBanner` the new-layer banner (never takes input, there is no layer modal); `[data-act="mute"]`, `[data-act="music"]`. Locked projects carry `data-locked` (not `data-project`); unrevealed cat rows are `hidden`.
+- Winding input: press within `ball().r * 1.25 + 24` of the centre, then the angle change around the centre counts as turns (capped at 5 turns per real second, flushed once a frame). Turn credit is weighted by the drag radius: `min(1, max(RULES.windMinCredit, r / (RULES.windRadius * max(ball r, RULES.windMinRadius))))`, so scribbles pay less than big circles. A short press (< 0.08 turns, < 450 ms) is a tap; a press on the knot unties it, and so does dragging across it (checked at 4 points per move). While any modal is open `game.holdKnots = true` (knots wait).
 - `window.__pw = { state, game: () => state.game, advance(sec), save(), load(), wipe(), scene, sound, ui, start, tap }` and `document.body.dataset.ready = '1'` when ready. `state.phase` is `'title' | 'play'`; `state.modal` is the open modal's name or null.
 - Saves: `localStorage[SAVE_KEY] = JSON.stringify(game.toSave())` every 10 s, after any purchase and on `visibilitychange`/`pagehide`. On load: `Game.fromSave`, then `applyOffline((Date.now() - savedAt)/1000)` and the away card if more than 60 s.
